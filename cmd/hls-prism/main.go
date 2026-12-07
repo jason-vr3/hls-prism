@@ -1,0 +1,453 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jason-vr3/hls-prism/internal/cache"
+	"github.com/jason-vr3/hls-prism/internal/config"
+	"github.com/jason-vr3/hls-prism/internal/server"
+	"github.com/jason-vr3/hls-prism/internal/stats"
+)
+
+var version = "v2.0.0"
+
+func envOr(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func envIntOr(key string, def int) int {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		cmdServe(nil)
+		return
+	}
+	switch os.Args[1] {
+	case "serve":
+		cmdServe(os.Args[2:])
+	case "token":
+		cmdToken(os.Args[2:])
+	case "stats":
+		cmdStats(os.Args[2:])
+	case "reload":
+		cmdReload(os.Args[2:])
+	case "version", "-v", "--version":
+		fmt.Println("hls-prism", version)
+	case "-h", "--help", "help":
+		printHelp()
+	default:
+		// Allow passing flags directly (e.g. hls-prism --config-dir ...)
+		if strings.HasPrefix(os.Args[1], "-") {
+			cmdServe(os.Args[1:])
+			return
+		}
+		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", os.Args[1])
+		printHelp()
+		os.Exit(1)
+	}
+}
+
+func printHelp() {
+	fmt.Printf(`hls-prism %s - Lightweight on-demand HLS edge proxy & variant splitter
+
+Usage:
+  hls-prism serve [flags]          Start HTTP proxy server (default)
+  hls-prism token <subcmd>         Manage tokens: list | add <user> | rm <user> | rotate [user] | m3u [user]
+  hls-prism stats [--json]         Show real-time viewers, bandwidth, and cache stats
+  hls-prism reload                 Trigger immediate config & token hot-reload
+  hls-prism version                Print version
+`, version)
+}
+
+func cmdServe(args []string) {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	configDir := fs.String("config-dir", envOr("CONFIG_DIR", "./config"), "Config directory containing channels.conf and tokens/")
+	listen := fs.String("listen", envOr("LISTEN_ADDR", ":8080"), "Public HTTP listen address")
+	admin := fs.String("admin", envOr("ADMIN_ADDR", "127.0.0.1:19090"), "Localhost admin/stats listen address")
+	publicHost := fs.String("public-host", envOr("RELAY_HOST", "127.0.0.1"), "Public host/IP for generated links")
+	publicPort := fs.String("public-port", envOr("RELAY_PORT", "8080"), "Public port for generated links")
+	cacheMB := fs.Int("cache-mb", envIntOr("CACHE_MB", 128), "In-memory micro-cache size in MB")
+	maxConns := fs.Int("max-conns", envIntOr("MAX_CONNS_PER_TOKEN", 8), "Max concurrent connections per token (0 = unlimited)")
+	_ = fs.Parse(args)
+
+	channelsPath := filepath.Join(*configDir, "channels.conf")
+	tokensDir := filepath.Join(*configDir, "tokens")
+
+	// Auto-create main token on first run so it works out of the box
+	mainTok, created, err := config.EnsureMainToken(tokensDir)
+	if err != nil {
+		log.Fatalf("init tokens dir failed: %v", err)
+	}
+	if created {
+		log.Printf("generated initial main token (%s)", filepath.Join(tokensDir, "main.txt"))
+	}
+
+	store, err := config.NewStore(channelsPath, tokensDir)
+	if err != nil {
+		log.Fatalf("load config failed: %v", err)
+	}
+
+	mc := cache.New(int64(*cacheMB) * 1024 * 1024)
+	tr := stats.New()
+	stop := make(chan struct{})
+	mc.StartJanitor(30*time.Second, stop)
+	store.StartWatcher(3*time.Second, stop, log.Printf)
+
+	srv := server.New(server.Options{
+		ListenAddr:       *listen,
+		AdminAddr:        *admin,
+		PublicHost:       *publicHost,
+		PublicPort:       *publicPort,
+		MaxConnsPerToken: *maxConns,
+	}, store, mc, tr)
+
+	pubHTTP := &http.Server{
+		Addr:              *listen,
+		Handler:           srv.PublicHandler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	adminHTTP := &http.Server{
+		Addr:              *admin,
+		Handler:           srv.AdminHandler(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	log.Printf("hls-prism %s started | listen=%s admin=%s cache=%dMB max_conns=%d | channels=%d endpoints=%d tokens=%d",
+		version, *listen, *admin, *cacheMB, *maxConns, store.ChannelCount(), store.EndpointCount(), store.TokenCount())
+
+	if mainTok != "" && store.EndpointCount() > 0 {
+		hostPort := *publicHost
+		if *publicPort != "" && *publicPort != "80" {
+			hostPort = fmt.Sprintf("%s:%s", *publicHost, *publicPort)
+		}
+		log.Printf("main M3U subscription: http://%s/%s/playlist.m3u", hostPort, mainTok)
+	}
+
+	go func() {
+		if err := adminHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("admin server error: %v", err)
+		}
+	}()
+	go func() {
+		if err := pubHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("public server error: %v", err)
+		}
+	}()
+
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	<-sigCh
+	log.Printf("shutting down gracefully...")
+	close(stop)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = pubHTTP.Shutdown(ctx)
+	_ = adminHTTP.Shutdown(ctx)
+}
+
+func cmdToken(args []string) {
+	fs := flag.NewFlagSet("token", flag.ExitOnError)
+	configDir := fs.String("config-dir", envOr("CONFIG_DIR", "./config"), "Config directory")
+	publicHost := fs.String("public-host", envOr("RELAY_HOST", "127.0.0.1"), "Public host/IP")
+	publicPort := fs.String("public-port", envOr("RELAY_PORT", "8080"), "Public port")
+	admin := fs.String("admin", envOr("ADMIN_ADDR", "127.0.0.1:19090"), "Admin address for hot-reload")
+
+	// Support both `hls-prism token add alice --config-dir ...` and `hls-prism token --config-dir ... add alice`
+	var subArgs []string
+	var flagArgs []string
+	for i := 0; i < len(args); i++ {
+		if strings.HasPrefix(args[i], "-") {
+			flagArgs = append(flagArgs, args[i])
+			if !strings.Contains(args[i], "=") && i+1 < len(args) {
+				i++
+				flagArgs = append(flagArgs, args[i])
+			}
+		} else {
+			subArgs = append(subArgs, args[i])
+		}
+	}
+	_ = fs.Parse(flagArgs)
+
+	if len(subArgs) == 0 {
+		fmt.Fprintln(os.Stderr, "Usage: hls-prism token <list|add|rm|rotate|m3u> [username]")
+		os.Exit(1)
+	}
+	tokensDir := filepath.Join(*configDir, "tokens")
+	channelsPath := filepath.Join(*configDir, "channels.conf")
+	_ = os.MkdirAll(tokensDir, 0o700)
+
+	hostPort := *publicHost
+	if *publicPort != "" && *publicPort != "80" {
+		hostPort = fmt.Sprintf("%s:%s", *publicHost, *publicPort)
+	}
+
+	sub := subArgs[0]
+	switch sub {
+	case "list":
+		store, err := config.NewStore(channelsPath, tokensDir)
+		if err != nil {
+			log.Fatal(err)
+		}
+		users := store.Users()
+		names := make([]string, 0, len(users))
+		for u := range users {
+			names = append(names, u)
+		}
+		sort.Strings(names)
+		for _, u := range names {
+			tok := users[u]
+			fmt.Printf("=== %s ===\n", u)
+			fmt.Printf("M3U 订阅: http://%s/%s/playlist.m3u\n", hostPort, tok)
+			for _, ep := range store.Endpoints() {
+				fmt.Printf("  %s (%s): http://%s/%s/%s/index.m3u8\n", ep.Channel.Name, ep.Profile, hostPort, tok, ep.OutID)
+			}
+			fmt.Println()
+		}
+
+	case "add":
+		if len(subArgs) < 2 {
+			fmt.Fprintln(os.Stderr, "Usage: hls-prism token add <username>")
+			os.Exit(1)
+		}
+		user := subArgs[1]
+		if !config.ValidateUserName(user) {
+			fmt.Fprintf(os.Stderr, "无效用户名 %q（仅允许字母、数字、中文、下划线和短横线）\n", user)
+			os.Exit(1)
+		}
+		p := filepath.Join(tokensDir, user+".txt")
+		if _, err := os.Stat(p); err == nil {
+			fmt.Fprintf(os.Stderr, "用户 %s 已存在，请先删除或轮换\n", user)
+			os.Exit(1)
+		}
+		tok, err := config.GenerateToken()
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(tok+"\n"), 0o600); err != nil {
+			log.Fatal(err)
+		}
+		triggerReload(*admin)
+		fmt.Printf("已创建用户 %s（热重载生效，不断现有连接）\n", user)
+		fmt.Printf("M3U 订阅: http://%s/%s/playlist.m3u\n", hostPort, tok)
+		if store, err := config.NewStore(channelsPath, tokensDir); err == nil {
+			for _, ep := range store.Endpoints() {
+				fmt.Printf("  %s (%s): http://%s/%s/%s/index.m3u8\n", ep.Channel.Name, ep.Profile, hostPort, tok, ep.OutID)
+			}
+		}
+
+	case "rm", "remove", "del":
+		if len(subArgs) < 2 {
+			fmt.Fprintln(os.Stderr, "Usage: hls-prism token rm <username>")
+			os.Exit(1)
+		}
+		user := subArgs[1]
+		if !config.ValidateUserName(user) {
+			fmt.Fprintf(os.Stderr, "无效用户名 %q\n", user)
+			os.Exit(1)
+		}
+		p := filepath.Join(tokensDir, user+".txt")
+		if err := os.Remove(p); err != nil {
+			fmt.Fprintf(os.Stderr, "删除失败: %v\n", err)
+			os.Exit(1)
+		}
+		triggerReload(*admin)
+		fmt.Printf("已吊销用户 %s 的 token（立刻失效，其他用户不受影响）\n", user)
+
+	case "rotate":
+		user := "main"
+		if len(subArgs) >= 2 {
+			user = subArgs[1]
+		}
+		if !config.ValidateUserName(user) {
+			fmt.Fprintf(os.Stderr, "无效用户名 %q\n", user)
+			os.Exit(1)
+		}
+		tok, err := config.GenerateToken()
+		if err != nil {
+			log.Fatal(err)
+		}
+		p := filepath.Join(tokensDir, user+".txt")
+		if err := os.WriteFile(p, []byte(tok+"\n"), 0o600); err != nil {
+			log.Fatal(err)
+		}
+		triggerReload(*admin)
+		fmt.Printf("已轮换用户 %s 的 token（旧链接立刻失效，其他用户不受影响）\n", user)
+		fmt.Printf("新 M3U 订阅: http://%s/%s/playlist.m3u\n", hostPort, tok)
+
+	case "m3u":
+		user := "main"
+		if len(subArgs) >= 2 {
+			user = subArgs[1]
+		}
+		if !config.ValidateUserName(user) {
+			fmt.Fprintf(os.Stderr, "无效用户名 %q\n", user)
+			os.Exit(1)
+		}
+		b, err := os.ReadFile(filepath.Join(tokensDir, user+".txt"))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "找不到用户 %s\n", user)
+			os.Exit(1)
+		}
+		tok := strings.TrimSpace(string(b))
+		store, err := config.NewStore(channelsPath, tokensDir)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println("#EXTM3U")
+		for _, ep := range store.Endpoints() {
+			fmt.Printf("#EXTINF:-1 group-title=\"%s\",%s (%s)\n", ep.Channel.Group, ep.Channel.Name, ep.Profile)
+			fmt.Printf("http://%s/%s/%s/index.m3u8\n", hostPort, tok, ep.OutID)
+		}
+
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown token subcommand: %s\n", sub)
+		os.Exit(1)
+	}
+}
+
+func cmdStats(args []string) {
+	fs := flag.NewFlagSet("stats", flag.ExitOnError)
+	admin := fs.String("admin", envOr("ADMIN_ADDR", "127.0.0.1:19090"), "Admin address")
+	asJSON := fs.Bool("json", false, "Output raw JSON")
+	_ = fs.Parse(args)
+
+	c := &http.Client{Timeout: 3 * time.Second}
+	resp, err := c.Get("http://" + *admin + "/stats")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "无法连接服务 (%s): %v\n", *admin, err)
+		os.Exit(1)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if *asJSON {
+		fmt.Println(string(body))
+		return
+	}
+
+	var data struct {
+		Stats     stats.Snapshot `json:"stats"`
+		Cache     cache.Snapshot `json:"cache"`
+		Channels  int            `json:"channels"`
+		Endpoints int            `json:"endpoints"`
+		Tokens    int            `json:"tokens"`
+	}
+	if err := json.Unmarshal(body, &data); err != nil {
+		fmt.Println(string(body))
+		return
+	}
+
+	fmt.Printf("运行时长: %s | 源频道: %d | 输出流: %d | Token 用户: %d\n",
+		formatDuration(data.Stats.UptimeSeconds), data.Channels, data.Endpoints, data.Tokens)
+	fmt.Printf("累计流量: 回源 ↓ %s | 分发 ↑ %s\n",
+		formatBytes(data.Stats.TotalBytesIn), formatBytes(data.Stats.TotalBytesOut))
+	fmt.Printf("内存缓存: %.2f / %.0f MB (%d 项) | 命中率: %.1f%% (HIT %d / MISS %d)\n",
+		data.Cache.UsedMB, data.Cache.MaxMB, data.Cache.Entries, data.Cache.HitRate, data.Cache.Hits, data.Cache.Misses)
+
+	fmt.Println("\n--- 各用户流量与在线状态 (近 5 分钟) ---")
+	if len(data.Stats.Tokens) == 0 {
+		fmt.Println("  (暂无播放记录)")
+	} else {
+		keys := make([]string, 0, len(data.Stats.Tokens))
+		for k := range data.Stats.Tokens {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, u := range keys {
+			ts := data.Stats.Tokens[u]
+			fmt.Printf("  %-12s  在线: %d  并发: %d  流量: %-10s  请求: %d\n",
+				u, ts.Viewers, ts.ActiveConns, formatBytes(ts.BytesOut), ts.Requests)
+		}
+	}
+
+	fmt.Println("\n--- 各频道在线状态 (近 5 分钟) ---")
+	if len(data.Stats.Channels) == 0 {
+		fmt.Println("  (暂无播放记录)")
+	} else {
+		keys := make([]string, 0, len(data.Stats.Channels))
+		for k := range data.Stats.Channels {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, ch := range keys {
+			cs := data.Stats.Channels[ch]
+			fmt.Printf("  %-14s  在线: %d  流量: %-10s  请求: %d\n",
+				ch, cs.Viewers, formatBytes(cs.BytesOut), cs.Requests)
+		}
+	}
+}
+
+func cmdReload(args []string) {
+	fs := flag.NewFlagSet("reload", flag.ExitOnError)
+	admin := fs.String("admin", envOr("ADMIN_ADDR", "127.0.0.1:19090"), "Admin address")
+	_ = fs.Parse(args)
+	if !triggerReload(*admin) {
+		os.Exit(1)
+	}
+	fmt.Println("已触发热重载")
+}
+
+func triggerReload(admin string) bool {
+	c := &http.Client{Timeout: 2 * time.Second}
+	resp, err := c.Post("http://"+admin+"/reload", "text/plain", nil)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func formatBytes(b int64) string {
+	const unit = 1024
+	if b < unit {
+		return fmt.Sprintf("%d B", b)
+	}
+	div, exp := int64(unit), 0
+	for n := b / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.2f %cB", float64(b)/float64(div), "KMGTPE"[exp])
+}
+
+func formatDuration(sec int64) string {
+	d := sec / 86400
+	h := (sec % 86400) / 3600
+	m := (sec % 3600) / 60
+	s := sec % 60
+	if d > 0 {
+		return fmt.Sprintf("%dd %dh %dm", d, h, m)
+	}
+	if h > 0 {
+		return fmt.Sprintf("%dh %dm %ds", h, m, s)
+	}
+	if m > 0 {
+		return fmt.Sprintf("%dm %ds", m, s)
+	}
+	return fmt.Sprintf("%ds", s)
+}

@@ -9,5 +9,5 @@ alternatives/nginx-njs/.env
 alternatives/nginx-njs/config/channels.conf
 alternatives/nginx-njs/config/tokens/*.txt
 alternatives/nginx-njs/config/channels-*.m3u
-hls-prism
-dist/
+/hls-prism
+/dist/

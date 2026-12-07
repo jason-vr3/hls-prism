@@ -232,7 +232,7 @@ func cmdToken(args []string) {
 
 	case "add":
 		if len(subArgs) < 2 {
-			fmt.Fprintln(os.Stderr, "Usage: hls-prism token add <username>")
+			fmt.Fprintln(os.Stderr, "Usage: hls-prism token add <username> [custom_token]")
 			os.Exit(1)
 		}
 		user := subArgs[1]
@@ -245,9 +245,25 @@ func cmdToken(args []string) {
 			fmt.Fprintf(os.Stderr, "用户 %s 已存在，请先删除或轮换\n", user)
 			os.Exit(1)
 		}
-		tok, err := config.GenerateToken()
-		if err != nil {
-			log.Fatal(err)
+		var tok string
+		if len(subArgs) >= 3 && strings.TrimSpace(subArgs[2]) != "" {
+			tok = strings.TrimSpace(subArgs[2])
+			if !config.ValidateToken(tok) {
+				fmt.Fprintln(os.Stderr, "无效 Token（长度需 8-64 位，仅允许字母、数字、下划线 _ 和短横线 -）")
+				os.Exit(1)
+			}
+			if store, err := config.NewStore(channelsPath, tokensDir); err == nil {
+				if owner, exists := store.LookupToken(tok); exists {
+					fmt.Fprintf(os.Stderr, "该 Token 已被用户 %s 使用，请更换\n", owner)
+					os.Exit(1)
+				}
+			}
+		} else {
+			var err error
+			tok, err = config.GenerateToken()
+			if err != nil {
+				log.Fatal(err)
+			}
 		}
 		if err := os.WriteFile(p, []byte(tok+"\n"), 0o600); err != nil {
 			log.Fatal(err)
@@ -288,16 +304,32 @@ func cmdToken(args []string) {
 			fmt.Fprintf(os.Stderr, "无效用户名 %q\n", user)
 			os.Exit(1)
 		}
-		tok, err := config.GenerateToken()
-		if err != nil {
-			log.Fatal(err)
+		var tok string
+		if len(subArgs) >= 3 && strings.TrimSpace(subArgs[2]) != "" {
+			tok = strings.TrimSpace(subArgs[2])
+			if !config.ValidateToken(tok) {
+				fmt.Fprintln(os.Stderr, "无效 Token（长度需 8-64 位，仅允许字母、数字、下划线 _ 和短横线 -）")
+				os.Exit(1)
+			}
+			if store, err := config.NewStore(channelsPath, tokensDir); err == nil {
+				if owner, exists := store.LookupToken(tok); exists && owner != user {
+					fmt.Fprintf(os.Stderr, "该 Token 已被用户 %s 使用，请更换\n", owner)
+					os.Exit(1)
+				}
+			}
+		} else {
+			var err error
+			tok, err = config.GenerateToken()
+			if err != nil {
+				log.Fatal(err)
+			}
 		}
 		p := filepath.Join(tokensDir, user+".txt")
 		if err := os.WriteFile(p, []byte(tok+"\n"), 0o600); err != nil {
 			log.Fatal(err)
 		}
 		triggerReload(*admin)
-		fmt.Printf("已轮换用户 %s 的 token（旧链接立刻失效，其他用户不受影响）\n", user)
+		fmt.Printf("已更新用户 %s 的 token（旧链接立刻失效，其他用户不受影响）\n", user)
 		fmt.Printf("新 M3U 订阅: http://%s/%s/playlist.m3u\n", hostPort, tok)
 
 	case "m3u":

@@ -309,7 +309,12 @@ add_token_menu() {
   echo ""
   read -rp "请输入新用户名: " name
   [ -z "$name" ] && { warn "名字不能为空"; pause; return; }
-  prism_cli token add "$name"
+  read -rp "自定义 Token（8-64位字母/数字/_/-）[直接回车则自动随机生成]: " custom_tok
+  if [ -n "$custom_tok" ]; then
+    prism_cli token add "$name" "$custom_tok"
+  else
+    prism_cli token add "$name"
+  fi
   pause
 }
 
@@ -331,14 +336,25 @@ remove_token_menu() {
 
 rotate_token_menu() {
   clear
-  echo -e "${C_BOLD}====== 轮换用户 Token ======${C_RESET}"
+  echo -e "${C_BOLD}====== 轮换 / 自定义用户 Token ======${C_RESET}"
   ls "$TOKEN_DIR"/*.txt 2>/dev/null | xargs -r -n1 basename -s .txt 2>/dev/null || ls "$TOKEN_DIR" 2>/dev/null | sed 's/\.txt$//'
   echo ""
   read -rp "请输入要轮换的用户名 [回车默认 main]: " name
   [ -z "$name" ] && name="main"
-  read -rp "确定要轮换 $name 吗？旧链接将立刻失效 (y/N): " yn
+  echo ""
+  read -rp "自定义 Token（8-64位字母/数字/_/-）[直接回车则自动随机生成]: " custom_tok
+  if [ -n "$custom_tok" ]; then
+    echo "将把用户 $name 的 Token 设为自定义值: $custom_tok"
+  else
+    echo "将为用户 $name 自动随机生成新 Token"
+  fi
+  read -rp "确定更新吗？旧链接将立刻失效 (y/N): " yn
   [ "$yn" != "y" ] && [ "$yn" != "Y" ] && return
-  prism_cli token rotate "$name"
+  if [ -n "$custom_tok" ]; then
+    prism_cli token rotate "$name" "$custom_tok"
+  else
+    prism_cli token rotate "$name"
+  fi
   pause
 }
 

@@ -17,7 +17,7 @@ TMP_TOK="$OUT_DIR/tokens.map.tmp"
     user="$(basename "$f" .txt)"
     tok="$(tr -d ' \t\n\r' < "$f")"
     case "$tok" in
-      ''|*[!a-fA-F0-9]*) continue ;;
+      ''|*[!A-Za-z0-9_-]*) continue ;;
     esac
     echo "    \"$tok\" \"$user\";"
   done

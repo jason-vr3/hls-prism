@@ -17,7 +17,7 @@ import (
 
 var (
 	validChannelID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
-	validToken     = regexp.MustCompile(`^[a-fA-F0-9]{16,64}$`)
+	validToken     = regexp.MustCompile(`^[A-Za-z0-9_-]{8,64}$`)
 	validUserName  = regexp.MustCompile(`^[A-Za-z0-9_\-\p{Han}]{1,32}$`)
 )
 
@@ -73,6 +73,11 @@ func ValidateUserName(name string) bool {
 		return false
 	}
 	return validUserName.MatchString(name)
+}
+
+// ValidateToken checks whether a custom token is URL-safe and sufficiently strong.
+func ValidateToken(tok string) bool {
+	return validToken.MatchString(tok)
 }
 
 // EnsureMainToken creates tokens/main.txt if no tokens exist yet.

@@ -1,0 +1,21 @@
+services:
+  hls-prism:
+    image: ghcr.io/jason-vr3/hls-prism:latest
+    build: .
+    container_name: hls-prism
+    restart: unless-stopped
+    ports:
+      - "${RELAY_PORT:-8080}:8080"
+    environment:
+      - RELAY_HOST=${RELAY_HOST:-127.0.0.1}
+      - RELAY_PORT=${RELAY_PORT:-8080}
+      - CACHE_MB=${CACHE_MB:-128}
+      - MAX_CONNS_PER_TOKEN=${MAX_CONNS_PER_TOKEN:-8}
+      - TZ=${TZ:-Asia/Hong_Kong}
+    volumes:
+      - ./config:/app/config
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

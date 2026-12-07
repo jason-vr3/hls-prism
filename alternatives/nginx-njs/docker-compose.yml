@@ -1,0 +1,20 @@
+services:
+  hls-prism-nginx:
+    build: .
+    container_name: hls-prism-nginx
+    restart: unless-stopped
+    ports:
+      - "${RELAY_PORT:-8081}:8080"
+    environment:
+      - RELAY_HOST=${RELAY_HOST:-127.0.0.1}
+      - RELAY_PORT=${RELAY_PORT:-8081}
+      - TZ=${TZ:-Asia/Hong_Kong}
+    volumes:
+      - ./config:/app/config
+    tmpfs:
+      - /var/cache/nginx/hls:size=128m,mode=755
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

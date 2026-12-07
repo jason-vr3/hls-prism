@@ -1,0 +1,74 @@
+name: Release multi-arch Docker & binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-qemu-action@v3
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=tag
+            type=raw,value=latest
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64,linux/arm/v7
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            VERSION=${{ github.ref_name }}
+
+  binaries:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+
+      - name: Cross-compile static binaries (VPS + OpenWrt)
+        run: |
+          mkdir -p dist
+          VER="${GITHUB_REF_NAME:-dev}"
+          for target in "linux amd64" "linux arm64" "linux arm 7" "linux mipsle"; do
+            set -- $target
+            GOOS=$1 GOARCH=$2 GOARM=${3:-}
+            OUT="dist/hls-prism-${GOOS}-${GOARCH}${GOARM:+v${GOARM}}"
+            echo "Building $OUT..."
+            CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH GOARM=$GOARM \
+              go build -trimpath -ldflags="-s -w -X main.version=${VER}" -o "$OUT" ./cmd/hls-prism
+          done
+          (cd dist && sha256sum hls-prism-* > checksums.txt)
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*

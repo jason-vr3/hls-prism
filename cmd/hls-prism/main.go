@@ -93,6 +93,7 @@ func cmdServe(args []string) {
 	publicPort := fs.String("public-port", envOr("RELAY_PORT", "8080"), "Public port for generated links")
 	cacheMB := fs.Int("cache-mb", envIntOr("CACHE_MB", 128), "In-memory micro-cache size in MB")
 	maxConns := fs.Int("max-conns", envIntOr("MAX_CONNS_PER_TOKEN", 8), "Max concurrent connections per token (0 = unlimited)")
+	loadingMode := fs.String("loading-mode", envOr("LOADING_MODE", "off"), "Loading slate mode: off | fallback | always")
 	_ = fs.Parse(args)
 
 	channelsPath := filepath.Join(*configDir, "channels.conf")
@@ -124,6 +125,7 @@ func cmdServe(args []string) {
 		PublicHost:       *publicHost,
 		PublicPort:       *publicPort,
 		MaxConnsPerToken: *maxConns,
+		LoadingMode:      *loadingMode,
 	}, store, mc, tr)
 
 	pubHTTP := &http.Server{
@@ -138,8 +140,8 @@ func cmdServe(args []string) {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Printf("hls-prism %s started | listen=%s admin=%s cache=%dMB max_conns=%d | channels=%d endpoints=%d tokens=%d",
-		version, *listen, *admin, *cacheMB, *maxConns, store.ChannelCount(), store.EndpointCount(), store.TokenCount())
+	log.Printf("hls-prism %s started | listen=%s admin=%s cache=%dMB max_conns=%d loading=%s | channels=%d endpoints=%d tokens=%d",
+		version, *listen, *admin, *cacheMB, *maxConns, *loadingMode, store.ChannelCount(), store.EndpointCount(), store.TokenCount())
 
 	if mainTok != "" && store.EndpointCount() > 0 {
 		hostPort := *publicHost
@@ -383,19 +385,20 @@ func cmdStats(args []string) {
 	}
 
 	var data struct {
-		Stats     stats.Snapshot `json:"stats"`
-		Cache     cache.Snapshot `json:"cache"`
-		Channels  int            `json:"channels"`
-		Endpoints int            `json:"endpoints"`
-		Tokens    int            `json:"tokens"`
+		Stats       stats.Snapshot `json:"stats"`
+		Cache       cache.Snapshot `json:"cache"`
+		Channels    int            `json:"channels"`
+		Endpoints   int            `json:"endpoints"`
+		Tokens      int            `json:"tokens"`
+		LoadingMode string         `json:"loading_mode"`
 	}
 	if err := json.Unmarshal(body, &data); err != nil {
 		fmt.Println(string(body))
 		return
 	}
 
-	fmt.Printf("运行时长: %s | 源频道: %d | 输出流: %d | Token 用户: %d\n",
-		formatDuration(data.Stats.UptimeSeconds), data.Channels, data.Endpoints, data.Tokens)
+	fmt.Printf("运行时长: %s | 源频道: %d | 输出流: %d | Token 用户: %d | Loading: %s\n",
+		formatDuration(data.Stats.UptimeSeconds), data.Channels, data.Endpoints, data.Tokens, data.LoadingMode)
 	fmt.Printf("累计流量: 回源 ↓ %s | 分发 ↑ %s\n",
 		formatBytes(data.Stats.TotalBytesIn), formatBytes(data.Stats.TotalBytesOut))
 	fmt.Printf("内存缓存: %.2f / %.0f MB (%d 项) | 命中率: %.1f%% (HIT %d / MISS %d)\n",

@@ -102,6 +102,7 @@ else
   RELAY_HOST="${RELAY_HOST:-$IP_AUTO}"
   CACHE_MB="${CACHE_MB:-128}"
   MAX_CONNS_PER_TOKEN="${MAX_CONNS_PER_TOKEN:-8}"
+  LOADING_MODE="${LOADING_MODE:-off}"
   cat > "$ENV_FILE" <<EOF
 RELAY_HOST=$RELAY_HOST
 RELAY_PORT=$RELAY_PORT
@@ -110,6 +111,7 @@ ADMIN_ADDR=127.0.0.1:19090
 CONFIG_DIR=$INSTALL_DIR/config
 CACHE_MB=$CACHE_MB
 MAX_CONNS_PER_TOKEN=$MAX_CONNS_PER_TOKEN
+LOADING_MODE=$LOADING_MODE
 TZ=Asia/Hong_Kong
 EOF
   chmod 600 "$ENV_FILE"
@@ -156,7 +158,8 @@ start_service() {
     --public-host "\${RELAY_HOST:-127.0.0.1}" \
     --public-port "\${RELAY_PORT:-8080}" \
     --cache-mb "\${CACHE_MB:-64}" \
-    --max-conns "\${MAX_CONNS_PER_TOKEN:-8}"
+    --max-conns "\${MAX_CONNS_PER_TOKEN:-8}" \
+    --loading-mode "\${LOADING_MODE:-off}"
   procd_set_param respawn
   procd_set_param stdout 1
   procd_set_param stderr 1

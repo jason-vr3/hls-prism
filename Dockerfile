@@ -15,6 +15,7 @@ ENV CONFIG_DIR=/app/config \
     ADMIN_ADDR=127.0.0.1:19090 \
     CACHE_MB=128 \
     MAX_CONNS_PER_TOKEN=8 \
+    LOADING_MODE=off \
     TZ=Asia/Hong_Kong
 EXPOSE 8080
 ENTRYPOINT ["hls-prism"]

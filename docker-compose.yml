@@ -11,6 +11,7 @@ services:
       - RELAY_PORT=${RELAY_PORT:-8080}
       - CACHE_MB=${CACHE_MB:-128}
       - MAX_CONNS_PER_TOKEN=${MAX_CONNS_PER_TOKEN:-8}
+      - LOADING_MODE=${LOADING_MODE:-off}
       - TZ=${TZ:-Asia/Hong_Kong}
     volumes:
       - ./config:/app/config

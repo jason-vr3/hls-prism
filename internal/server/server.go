@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -21,13 +23,22 @@ import (
 	"github.com/jason-vr3/hls-prism/internal/stats"
 )
 
+//go:embed assets/loading.ts
+var loadingTS []byte
+
+var (
+	reAttrURI = regexp.MustCompile(`URI="([^"]+)"`)
+)
+
 const (
-	masterTTL    = 20 * time.Second
-	mediaTTL     = 2 * time.Second
-	segmentTTL   = 30 * time.Second
-	keyTTL       = 60 * time.Second
-	maxBodyBytes = 16 * 1024 * 1024 // 16 MB safety cap per upstream object
-	maxExtMap    = 4096
+	masterTTL         = 20 * time.Second
+	mediaTTL          = 2 * time.Second
+	segmentTTL        = 30 * time.Second
+	keyTTL            = 60 * time.Second
+	fallbackWait      = 1500 * time.Millisecond
+	coldWindow        = 30 * time.Second
+	maxBodyBytes      = 16 * 1024 * 1024 // 16 MB safety cap per upstream object
+	maxExtMap         = 4096
 )
 
 type Options struct {
@@ -36,6 +47,7 @@ type Options struct {
 	PublicHost       string
 	PublicPort       string
 	MaxConnsPerToken int
+	LoadingMode      string // "off" (default), "fallback", "always"
 	UserAgent        string
 }
 
@@ -55,6 +67,9 @@ type Server struct {
 
 	extMu   sync.RWMutex
 	extMap  map[string]extEntry
+
+	warmMu  sync.Mutex
+	warmMap map[string]time.Time // "user|outID" -> last access
 }
 
 func New(opts Options, store *config.Store, mc *cache.MicroCache, tr *stats.Tracker) *Server {
@@ -74,14 +89,25 @@ func New(opts Options, store *config.Store, mc *cache.MicroCache, tr *stats.Trac
 		ResponseHeaderTimeout: 10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
+	opts.LoadingMode = normalizeLoadingMode(opts.LoadingMode)
 	return &Server{
-		opts:   opts,
-		store:  store,
-		cache:  mc,
-		stats:  tr,
-		client: &http.Client{Transport: transport, Timeout: 20 * time.Second},
-		logf:   log.Printf,
-		extMap: make(map[string]extEntry),
+		opts:    opts,
+		store:   store,
+		cache:   mc,
+		stats:   tr,
+		client:  &http.Client{Transport: transport, Timeout: 20 * time.Second},
+		logf:    log.Printf,
+		extMap:  make(map[string]extEntry),
+		warmMap: make(map[string]time.Time),
+	}
+}
+
+func normalizeLoadingMode(m string) string {
+	switch strings.ToLower(strings.TrimSpace(m)) {
+	case "fallback", "always":
+		return strings.ToLower(strings.TrimSpace(m))
+	default:
+		return "off"
 	}
 }
 
@@ -97,17 +123,19 @@ func (s *Server) AdminHandler() http.Handler {
 	})
 	mux.HandleFunc("/stats", func(w http.ResponseWriter, r *http.Request) {
 		payload := struct {
-			Stats     stats.Snapshot `json:"stats"`
-			Cache     cache.Snapshot `json:"cache"`
-			Channels  int            `json:"channels"`
-			Endpoints int            `json:"endpoints"`
-			Tokens    int            `json:"tokens"`
+			Stats       stats.Snapshot `json:"stats"`
+			Cache       cache.Snapshot `json:"cache"`
+			Channels    int            `json:"channels"`
+			Endpoints   int            `json:"endpoints"`
+			Tokens      int            `json:"tokens"`
+			LoadingMode string         `json:"loading_mode"`
 		}{
-			Stats:     s.stats.Snapshot(),
-			Cache:     s.cache.Stats(),
-			Channels:  s.store.ChannelCount(),
-			Endpoints: s.store.EndpointCount(),
-			Tokens:    s.store.TokenCount(),
+			Stats:       s.stats.Snapshot(),
+			Cache:       s.cache.Stats(),
+			Channels:    s.store.ChannelCount(),
+			Endpoints:   s.store.EndpointCount(),
+			Tokens:      s.store.TokenCount(),
+			LoadingMode: s.opts.LoadingMode,
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(payload)
@@ -182,6 +210,18 @@ func (s *Server) handlePublic(w http.ResponseWriter, r *http.Request) {
 
 	clientIP := extractClientIP(r)
 
+	if relPath == "_loading.ts" {
+		w.Header().Set("Content-Type", "video/mp2t")
+		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("X-Prism-Cache", "EMBED")
+		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(loadingTS)))
+		w.WriteHeader(http.StatusOK)
+		if r.Method != http.MethodHead {
+			_, _ = w.Write(loadingTS)
+		}
+		return
+	}
+
 	if relPath == "index.m3u8" {
 		s.serveMaster(w, r, tok, user, ep, clientIP)
 		return
@@ -233,9 +273,55 @@ func (s *Server) serveM3U(w http.ResponseWriter, r *http.Request, tok, user stri
 
 func (s *Server) serveMaster(w http.ResponseWriter, r *http.Request, tok, user string, ep *config.StreamEndpoint, clientIP string) {
 	cacheKey := "master:" + ep.Channel.ID
-	item, hit, err := s.fetchCached(cacheKey, ep.Channel.URL, masterTTL)
+
+	// Mode "always": on cold open for this user+channel, return instant 23KB loading slate
+	// while proactively warming master + sub-playlists + AES key + latest segment into RAM.
+	if s.opts.LoadingMode == "always" && s.checkAndMarkCold(user, ep.OutID) {
+		go s.warmChannel(ep)
+		s.serveLoadingPlaylist(w, r, tok, ep, "always")
+		return
+	}
+
+	var (
+		item *cache.Item
+		hit  bool
+		err  error
+	)
+
+	if s.opts.LoadingMode == "fallback" {
+		// Fast-path: if already in RAM cache, serve immediately; otherwise wait up to fallbackWait
+		if cached, ok := s.cache.Get(cacheKey); ok {
+			item, hit = cached, true
+		} else {
+			type res struct {
+				item *cache.Item
+				hit  bool
+				err  error
+			}
+			ch := make(chan res, 1)
+			go func() {
+				it, h, e := s.fetchCached(cacheKey, ep.Channel.URL, masterTTL)
+				ch <- res{it, h, e}
+			}()
+			select {
+			case out := <-ch:
+				item, hit, err = out.item, out.hit, out.err
+			case <-time.After(fallbackWait):
+				go s.warmChannel(ep)
+				s.serveLoadingPlaylist(w, r, tok, ep, "fallback-slow")
+				return
+			}
+		}
+	} else {
+		item, hit, err = s.fetchCached(cacheKey, ep.Channel.URL, masterTTL)
+	}
+
 	if err != nil {
 		s.logf("upstream master error [%s]: %v", ep.OutID, err)
+		if s.opts.LoadingMode == "fallback" || s.opts.LoadingMode == "always" {
+			s.serveLoadingPlaylist(w, r, tok, ep, "fallback-error")
+			return
+		}
 		http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		return
 	}
@@ -248,8 +334,168 @@ func (s *Server) serveMaster(w http.ResponseWriter, r *http.Request, tok, user s
 	filtered := hls.ProcessPlaylist(string(item.Body), finalURL, ep.Profile, rewriter)
 	body := []byte(filtered)
 
+	// Proactively warm selected sub-playlist, AES-128 key, and latest segment into RAM
+	go s.prefetchFromMaster(ep, string(item.Body), finalURL)
+
 	s.writeResponse(w, r, http.StatusOK, "application/vnd.apple.mpegurl", "no-store", hit, body)
 	s.stats.RecordDelivery(user, ep.OutID, clientIP, int64(len(body)))
+}
+
+func (s *Server) checkAndMarkCold(user, outID string) bool {
+	key := user + "|" + outID
+	now := time.Now()
+	s.warmMu.Lock()
+	defer s.warmMu.Unlock()
+	last, ok := s.warmMap[key]
+	s.warmMap[key] = now
+	if len(s.warmMap) > 2048 {
+		cutoff := now.Add(-coldWindow * 2)
+		for k, ts := range s.warmMap {
+			if ts.Before(cutoff) {
+				delete(s.warmMap, k)
+			}
+		}
+	}
+	return !ok || now.Sub(last) > coldWindow
+}
+
+func (s *Server) serveLoadingPlaylist(w http.ResponseWriter, r *http.Request, tok string, ep *config.StreamEndpoint, reason string) {
+	tsURL := fmt.Sprintf("/%s/%s/_loading.ts", tok, ep.OutID)
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n")
+	b.WriteString("#EXT-X-VERSION:3\n")
+	b.WriteString("#EXT-X-TARGETDURATION:2\n")
+	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n")
+	for i := 0; i < 3; i++ {
+		b.WriteString("#EXTINF:2.000,\n")
+		b.WriteString(tsURL + "\n")
+	}
+	body := []byte(b.String())
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Prism-Loading", reason)
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", len(body)))
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(body)
+	}
+}
+
+func (s *Server) warmChannel(ep *config.StreamEndpoint) {
+	item, _, err := s.fetchCached("master:"+ep.Channel.ID, ep.Channel.URL, masterTTL)
+	if err != nil || item == nil {
+		return
+	}
+	finalURL, err := url.Parse(item.FinalURL)
+	if err != nil {
+		finalURL = ep.Channel.BaseURL
+	}
+	s.prefetchFromMaster(ep, string(item.Body), finalURL)
+}
+
+// prefetchFromMaster warms the selected variant's media playlist, AES-128 key,
+// and latest segment into RAM in parallel so the player gets instant cache HITs.
+func (s *Server) prefetchFromMaster(ep *config.StreamEndpoint, masterBody string, masterURL *url.URL) {
+	var subURLs []string
+	var audioAdded bool
+	// Reuse ProcessPlaylist with identity rewriter to get only the selected variant's URIs
+	filtered := hls.ProcessPlaylist(masterBody, masterURL, ep.Profile, func(rawURI string, plURL *url.URL) string {
+		if plURL == nil {
+			plURL = masterURL
+		}
+		if ref, err := url.Parse(rawURI); err == nil {
+			return plURL.ResolveReference(ref).String()
+		}
+		return rawURI
+	})
+	for _, raw := range strings.Split(filtered, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#EXT-X-MEDIA:") && !audioAdded && strings.Contains(line, "TYPE=AUDIO") {
+			if m := reAttrURI.FindStringSubmatch(line); len(m) == 2 && strings.HasPrefix(m[1], "http") {
+				subURLs = append(subURLs, m[1])
+				audioAdded = true
+			}
+		} else if !strings.HasPrefix(line, "#") && strings.HasPrefix(line, "http") {
+			subURLs = append(subURLs, line)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for _, u := range subURLs {
+		wg.Add(1)
+		go func(subURL string) {
+			defer wg.Done()
+			s.prefetchMediaPlaylist(ep, subURL)
+		}(u)
+	}
+	wg.Wait()
+}
+
+func (s *Server) prefetchMediaPlaylist(ep *config.StreamEndpoint, subURL string) {
+	parsed, err := url.Parse(subURL)
+	if err != nil {
+		return
+	}
+	base := ep.Channel.BaseURL
+	if parsed.Scheme != base.Scheme || !strings.EqualFold(parsed.Host, base.Host) || !strings.HasPrefix(parsed.Path, base.Path) {
+		return
+	}
+	rel := strings.TrimPrefix(parsed.Path, base.Path)
+	cacheKey := "rel:" + ep.Channel.ID + ":" + rel
+	if parsed.RawQuery != "" {
+		cacheKey += "?" + parsed.RawQuery
+	}
+	item, _, err := s.fetchCached(cacheKey, subURL, mediaTTL)
+	if err != nil || item == nil {
+		return
+	}
+	plURL, err := url.Parse(item.FinalURL)
+	if err != nil {
+		plURL = parsed
+	}
+	var keyURL, lastSegURL string
+	for _, raw := range strings.Split(strings.ReplaceAll(string(item.Body), "\r\n", "\n"), "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if keyURL == "" && strings.HasPrefix(line, "#EXT-X-KEY:") {
+			if m := reAttrURI.FindStringSubmatch(line); len(m) == 2 {
+				if ref, err := url.Parse(m[1]); err == nil {
+					keyURL = plURL.ResolveReference(ref).String()
+				}
+			}
+		} else if !strings.HasPrefix(line, "#") {
+			if ref, err := url.Parse(line); err == nil {
+				lastSegURL = plURL.ResolveReference(ref).String()
+			}
+		}
+	}
+	if keyURL != "" {
+		go func(ku string) {
+			id := s.registerExternal(ep.Channel.ID, ku)
+			_, _, _ = s.fetchCached("ext:"+id, ku, keyTTL)
+		}(keyURL)
+	}
+	if lastSegURL != "" {
+		go func(su string) {
+			u, err := url.Parse(su)
+			if err != nil {
+				return
+			}
+			if u.Scheme == base.Scheme && strings.EqualFold(u.Host, base.Host) && strings.HasPrefix(u.Path, base.Path) {
+				sRel := strings.TrimPrefix(u.Path, base.Path)
+				sKey := "rel:" + ep.Channel.ID + ":" + sRel
+				if u.RawQuery != "" {
+					sKey += "?" + u.RawQuery
+				}
+				_, _, _ = s.fetchCached(sKey, su, segmentTTL)
+			}
+		}(lastSegURL)
+	}
 }
 
 func (s *Server) serveRelative(w http.ResponseWriter, r *http.Request, tok, user string, ep *config.StreamEndpoint, relPath, clientIP string) {

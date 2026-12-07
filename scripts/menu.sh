@@ -37,6 +37,7 @@ if [ "$BACKEND" = docker ]; then
   RELAY_HOST="${RELAY_HOST:-127.0.0.1}"
   RELAY_PORT="${RELAY_PORT:-8080}"
   CACHE_MB="${CACHE_MB:-128}"
+  LOADING_MODE="${LOADING_MODE:-off}"
   ADMIN_ADDR="${ADMIN_ADDR:-127.0.0.1:19090}"
 else
   INSTALL_DIR="${INSTALL_DIR:-/opt/hls-prism}"
@@ -46,6 +47,7 @@ else
   RELAY_HOST="${RELAY_HOST:-127.0.0.1}"
   RELAY_PORT="${RELAY_PORT:-8080}"
   CACHE_MB="${CACHE_MB:-128}"
+  LOADING_MODE="${LOADING_MODE:-off}"
   ADMIN_ADDR="${ADMIN_ADDR:-127.0.0.1:19090}"
 fi
 
@@ -102,9 +104,9 @@ svc_restart() {
 
 compose_up() {
   if docker compose version >/dev/null 2>&1; then
-    (cd "$DOCKER_DIR" && RELAY_PORT="$RELAY_PORT" CACHE_MB="$CACHE_MB" docker compose up -d)
+    (cd "$DOCKER_DIR" && RELAY_PORT="$RELAY_PORT" CACHE_MB="$CACHE_MB" LOADING_MODE="$LOADING_MODE" docker compose up -d)
   elif command -v docker-compose >/dev/null 2>&1; then
-    (cd "$DOCKER_DIR" && RELAY_PORT="$RELAY_PORT" CACHE_MB="$CACHE_MB" docker-compose up -d)
+    (cd "$DOCKER_DIR" && RELAY_PORT="$RELAY_PORT" CACHE_MB="$CACHE_MB" LOADING_MODE="$LOADING_MODE" docker-compose up -d)
   else
     fail "找不到 docker compose"
     return 1
@@ -468,6 +470,43 @@ change_cache_menu() {
   pause
 }
 
+change_loading_mode_menu() {
+  clear
+  echo -e "${C_BOLD}====== 改 Loading 等待片模式 ======${C_RESET}"
+  echo "当前模式: $LOADING_MODE"
+  echo ""
+  echo "  1) off      - 关闭（默认，纯透传 + 后台并行预热，快网零延迟）"
+  echo "  2) fallback - 慢源/故障兜底（上游 >1.5s 或出错时显示 23KB Loading 画面，正常时不插片）"
+  echo "  3) always   - 冷切先显 Loading（每次冷开先 0.2s 亮屏显示 Loading，同时后台预热分片）"
+  echo "  0) 取消"
+  echo ""
+  read -rp "请选择 [0-3]: " sel
+  local nm=""
+  case "$sel" in
+    1) nm="off" ;;
+    2) nm="fallback" ;;
+    3) nm="always" ;;
+    0|'') return ;;
+    *) warn "无效选项"; pause; return ;;
+  esac
+  if [ "$nm" = "$LOADING_MODE" ]; then warn "当前已经是 $nm，不用改"; pause; return; fi
+  cp "$ENV_FILE" "${ENV_FILE}.bak" 2>/dev/null || true
+  if [ -f "$ENV_FILE" ] && grep -q '^LOADING_MODE=' "$ENV_FILE"; then
+    sed -i "s/^LOADING_MODE=.*/LOADING_MODE=$nm/" "$ENV_FILE"
+  else
+    printf '\nLOADING_MODE=%s\n' "$nm" >> "$ENV_FILE"
+  fi
+  LOADING_MODE="$nm"
+  if [ "$BACKEND" = baremetal ]; then
+    svc_restart
+  else
+    compose_up
+  fi
+  sleep 2
+  svc_running && ok "Loading 模式已切换为: $nm" || fail "重启失败"
+  pause
+}
+
 # ---------- 子菜单 ----------
 submenu_status() {
   while true; do
@@ -542,15 +581,17 @@ submenu_service() {
     echo "  2) 重启服务"
     echo "  3) 改对外端口（带占用检查）"
     echo "  4) 改内存微缓存上限"
+    echo "  5) 改 Loading 等待片模式 (当前: $LOADING_MODE)"
     echo ""
     echo "  0) 返回主菜单"
     echo ""
-    read -rp "请选择 [0-4]: " o || return
+    read -rp "请选择 [0-5]: " o || return
     case "$o" in
       1) reload_menu ;;
       2) restart_service_menu ;;
       3) change_port_menu ;;
       4) change_cache_menu ;;
+      5) change_loading_mode_menu ;;
       0) return ;;
       *) warn "无效选项"; sleep 1 ;;
     esac
@@ -591,7 +632,7 @@ main_menu() {
     T=$(main_token)
 
     menu_header "hls-prism 管理  ·  :$RELAY_PORT ($BACKEND)"
-    echo -e "  状态: $st_txt  ·  地址: $hp  ·  缓存上限: ${CACHE_MB}MB"
+    echo -e "  状态: $st_txt  ·  地址: $hp  ·  缓存: ${CACHE_MB}MB  ·  Loading: $LOADING_MODE"
     printf "%s\n" "$cpu_line"
     printf "  带宽: ↓ %s Mbps  ↑ %s Mbps  (2秒刷新)\n" "$rx_mbps" "$tx_mbps"
     echo ""

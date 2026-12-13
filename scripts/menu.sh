@@ -52,28 +52,83 @@ check_project_files() (
   done
 )
 
-# Only remove named release tags with verified provenance and no container users.
+project_images() {
+  docker image ls --no-trunc --format '{{.Repository}}:{{.Tag}} {{.ID}}' |
+    awk '$1 ~ /^ghcr\.io\/jason-vr3\/hls-prism:/ || $1=="hls-prism:rollback"'
+}
+
+# Never remove by ID if a tag or another repository also references it.
+exclusive_untagged() {
+  local refs line
+  refs=$(docker image inspect -f '{{if .RepoTags}}1{{else}}0{{end}}{{println}}{{range .RepoDigests}}{{println .}}{{end}}' "$1") || return 1
+  [[ ${refs%%$'\n'*} == 0 ]] || return 1
+  while IFS= read -r line; do
+    [[ $line == 0 || $line == ghcr.io/jason-vr3/hls-prism@sha256:* ]] || return 1
+  done <<< "$refs"
+}
+
 clean_images() (
   set -eo pipefail
-  local ref id source users answer refs
-  refs=$(docker image ls --format '{{.Repository}}:{{.Tag}}') || exit 1
-  while IFS= read -r ref; do
-    [[ $ref =~ ^ghcr\.io/jason-vr3/hls-prism:(latest|v[0-9]+\.[0-9]+\.[0-9]+)$ || $ref == hls-prism:rollback ]] || continue
-    source=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}}' "$ref")
-    [[ $source == https://github.com/jason-vr3/hls-prism ]] || { echo "来源未确认，保留 $ref"; continue; }
-    id=$(docker image inspect -f '{{.Id}}' "$ref") || exit 1
-    [[ -n $id ]] || exit 1
+  local ref id source users answer refs target
+  refs=$(project_images) || exit 1
+  while read -r ref id; do
+    [[ -n $ref && -n $id ]] || continue
+    target=$ref
+    if [[ $ref == 'ghcr.io/jason-vr3/hls-prism:<none>' ]]; then
+      [[ $id =~ ^sha256:[a-f0-9]{64}$ ]] && exclusive_untagged "$id" ||
+        { echo "引用不明确，保留 $id"; continue; }
+      target=$id
+    elif [[ ! $ref =~ ^ghcr\.io/jason-vr3/hls-prism:(latest|v[0-9]+\.[0-9]+\.[0-9]+)$ && $ref != hls-prism:rollback ]]; then
+      echo "保留自定义标签 $ref"; continue
+    fi
+    source=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}}' "$id") || { echo "无法核实，保留 $target"; continue; }
+    [[ $source == https://github.com/jason-vr3/hls-prism ]] || { echo "来源未确认，保留 $target"; continue; }
     users=$(docker ps -aq --filter "ancestor=$id") || exit 1
-    [[ -z $users ]] || { echo "仍有容器使用，保留 $ref"; continue; }
-    read -rp "删除未使用的镜像标签 $ref？输入 DELETE 确认: " answer <&3 || exit 0
+    [[ -z $users ]] || { echo "仍有容器使用，保留 $target"; continue; }
+    read -rp "删除闲置镜像 $ref ($id)？输入 DELETE 确认: " answer <&3 || exit 0
     if [[ $answer == DELETE ]]; then
-      [[ $(docker image inspect -f '{{.Id}}' "$ref") == "$id" ]] || exit 1
-      docker image rm "$ref" || exit 1
+      [[ $(docker image inspect -f '{{.Id}}' "$target") == "$id" ]] || exit 1
+      if [[ $target == "$id" ]]; then exclusive_untagged "$id" || exit 1; fi
+      users=$(docker ps -aq --filter "ancestor=$id") || exit 1
+      [[ -z $users ]] || exit 1
+      docker image rm "$target" || exit 1
     fi
   done 3<&0 <<< "$refs"
 )
 
-if [[ ${1:-} == --clean-images ]]; then clean_images; exit; fi
+report_docker() (
+  set -o pipefail
+  local kind rows
+  for kind in 容器 网络 卷 镜像; do
+    if rows=$(case $kind in
+      容器) docker ps -a --format '{{.Names}}' | awk -v n="${CONTAINER:-hls-prism}" '$0==n' ;;
+      网络) docker network ls --format '{{.Name}}' | awk '/^hls-prism(_|$)/' ;;
+      卷) docker volume ls --format '{{.Name}}' | awk '/^hls-prism(_|$)/' ;;
+      镜像) project_images ;;
+    esac); then
+      printf '%s：%s\n' "$kind" "${rows:-未发现匹配项}"
+    else
+      echo "$kind：无法核实"
+    fi
+  done
+)
+
+report_removal() {
+  local path
+  echo "卸载复查（仅检查标准路径和项目名称）"
+  for path in "$@" /usr/local/bin/hls-menu /usr/local/bin/hls-prism-menu /usr/local/bin/hls-prism \
+      /etc/systemd/system/hls-prism.service /etc/init.d/hls-prism; do
+    if [[ -e $path || -L $path ]]; then echo "仍存在 $path"; else echo "已不存在 $path"; fi
+  done
+  if [[ $BACKEND == docker ]]; then report_docker; fi
+}
+
+if [[ ${1:-} == --clean-images ]]; then
+  clean_images
+  result=$?
+  report_docker
+  exit "$result"
+fi
 
 plan_purge() {
   local dir other mounts source
@@ -145,6 +200,7 @@ remove_trees() {
   if [[ $BACKEND == docker && -t 0 ]]; then
     clean_images || echo "镜像清理未完成，请另行核对"
   fi
+  report_removal "${trees[@]}"
   return 0
 }
 
@@ -223,8 +279,51 @@ ADMIN_ADDR=${ADMIN_ADDR:-127.0.0.1:19090}
 CHANNELS_CONF="$CONFIG_DIR/channels.conf"
 TOKEN_DIR="$CONFIG_DIR/tokens"
 
-HAS_TOP=0; top -bn1 </dev/null >/dev/null 2>&1 && HAS_TOP=1
-HAS_FREE=0; free -m 2>/dev/null | grep -q "^Mem:" && HAS_FREE=1
+memory_usage() {
+  awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2; have=1}
+       /^(MemFree|Buffers|Cached|SReclaimable):/{fallback+=$2}
+       /^Shmem:/{fallback-=$2}
+       END{if(!have) a=fallback
+           if(t>0 && a>=0 && a<=t) printf "%d/%d MB", (t-a)/1024, t/1024
+           else print "--"}' /proc/meminfo
+}
+
+# Guest ticks are already included in user and nice.
+cpu_ticks() {
+  awk '$1=="cpu"{printf "%.0f %.0f\n", $2+$3+$4+$5+$6+$7+$8+$9, $5+$6; exit}' /proc/stat
+}
+cpu_total=0 cpu_idle=0
+sample_cpu() {
+  local total idle elapsed busy
+  cpu_pct=--
+  if (( cpu_total == 0 )); then
+    read -r cpu_total cpu_idle < <(cpu_ticks) || return 0
+    sleep 0.15 2>/dev/null || true
+  fi
+  read -r total idle < <(cpu_ticks) || return 0
+  elapsed=$((total-cpu_total))
+  busy=$((elapsed-idle+cpu_idle))
+  if (( elapsed > 0 && busy >= 0 && busy <= elapsed )); then
+    cpu_pct=$(awk -v b="$busy" -v t="$elapsed" 'BEGIN{printf "%.1f",100*b/t}')
+  fi
+  cpu_total=$total cpu_idle=$idle
+}
+
+menu_stats() {
+  local rc
+  prism_cli stats --menu && return 0
+  rc=$?
+  # Go flag parsers exit 2 for unknown options. Do not retry timeouts.
+  [[ $rc == 2 ]] || return 1
+  prism_cli stats | awk '
+    /^运行时长:/ {for(i=1;i<NF;i++){if($i=="源频道:") c=$(i+1); if($i=="用户:") u=$(i+1)}}
+    /^内存缓存:/ {used=$2; limit=$4}
+    /^--- 各用户/ {users=1; seen=1; next}
+    /^--- / {users=0}
+    users && $2=="在线:" && $3~/^[0-9]+$/ {online+=$3}
+    END{if(!seen || c=="" || u=="" || used=="" || limit=="") exit 1
+        print c,u,online+0,used,limit}'
+}
 
 # 颜色
 C_RESET="\033[0m"
@@ -420,11 +519,7 @@ show_status() {
   echo ""
   echo "--- 系统资源 ---"
   uptime
-  if [ "$HAS_FREE" = 1 ]; then
-    free -m | head -2
-  else
-    awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if(t) printf "内存: %d/%dMB (可用 %dMB)\n", (t-a)/1024, t/1024, a/1024}' /proc/meminfo 2>/dev/null || true
-  fi
+  echo "内存: $(memory_usage)"
   df -h / | tail -1
   pause
 }
@@ -1056,8 +1151,9 @@ maintain_prism() (
     if [[ $action == purge ]]; then
       trap - EXIT
       remove_trees || { fail "目录未全部删除，请检查权限或挂载"; exit 1; }
-      ok "已彻底卸载，重新安装前请执行 cd /root"
+      ok "项目目录已移除，请核对复查结果，重装前执行 cd /root"
     else
+      report_removal "$base"
       ok "卸载完成，配置已保留"
     fi
     exit 0
@@ -1213,21 +1309,12 @@ status_panel() {
   fi
   local load1 mem_info cpu_line st_txt cpu_pct
   load1=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "-")
-  if [ "$HAS_FREE" = 1 ]; then
-    mem_info=$(free -m 2>/dev/null | awk '/^Mem:/{printf "%d/%dMB", $3, $2}')
-  else
-    mem_info=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if(t) printf "%d/%dMB", (t-a)/1024, t/1024}' /proc/meminfo 2>/dev/null)
-  fi
-  [ -z "${mem_info:-}" ] && mem_info="-"
-  if [ "$HAS_TOP" = 1 ]; then
-    cpu_pct=$(top -bn1 2>/dev/null | grep -i "Cpu(s)" | awk '{print $2}' | cut -d% -f1 || true)
-    cpu_line="  CPU: ${cpu_pct:-"-"}% (load $load1)  ·  内存: $mem_info"
-  else
-    cpu_line="  负载: $load1  ·  内存: $mem_info"
-  fi
+  mem_info=$(memory_usage 2>/dev/null || echo "--")
+  sample_cpu
+  cpu_line="  CPU: $cpu_pct% (load $load1)  ·  内存: $mem_info"
   channels=-- users=-- viewers=-- used=-- limit=$CACHE_MB
   if svc_running; then
-    if summary=$(prism_cli stats --menu 2>/dev/null) &&
+    if summary=$(menu_stats 2>/dev/null) &&
        [[ $summary =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9.]+\ [0-9]+$ ]]; then
       read -r channels users viewers used limit <<< "$summary"
       st_txt="${C_GREEN}● 正常运行${C_RESET}"
@@ -1239,7 +1326,7 @@ status_panel() {
   fi
 
   clear 2>/dev/null || true
-  echo -e "${C_BOLD}━━━━ HLS-Prism v2.3.4 · hls-menu ━━━━${C_RESET}"
+  echo -e "${C_BOLD}━━━━ HLS-Prism v2.3.5 · hls-menu ━━━━${C_RESET}"
   echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
   echo " 安装方式：$mode"
   echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"

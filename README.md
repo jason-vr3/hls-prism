@@ -57,7 +57,7 @@ RELAY_HOST=192.168.1.1 CACHE_MB=32 sh scripts/install.sh
 | 彻底卸载 | 7 → 2 → `DELETE ALL` |
 | 备份或恢复 | 8，彻底卸载前请把备份复制到目录外 |
 
-**彻底卸载会删除确认列表内的整个项目目录**，包括 Git 仓库、用户和备份。旧 VPS 同时检查 `/opt/hls-prism` 和 `/root/hls-prism`。Compose 删除对应服务与项目网络，闲置官方镜像逐个确认。外部卷、外部备份、共享资源和来源不明的镜像不自动删除。
+**彻底卸载会删除确认列表内的整个项目目录**，包括 Git 仓库、用户和备份。旧 VPS 检查 `/opt/hls-prism` 和 `/root/hls-prism`。Compose 删除服务与项目网络，闲置官方镜像（含可确认归属的无标签镜像）逐个确认。卸载后复查标准路径及项目名称，外部卷、外部备份、共享资源和来源不明的镜像保留。
 
 ### 旧版没有卸载菜单
 
@@ -73,7 +73,7 @@ backend=baremetal
   set -eu
   work=$(mktemp -d)
   trap 'rm -f "$work/menu.sh" "$work/checksums.txt"; rmdir "$work"' EXIT
-  url=https://github.com/jason-vr3/hls-prism/releases/download/v2.3.4
+  url=https://github.com/jason-vr3/hls-prism/releases/download/v2.3.5
   curl -fsSL "$url/menu.sh" -o "$work/menu.sh"
   curl -fsSL "$url/checksums.txt" -o "$work/checksums.txt"
   (cd "$work" && grep '  menu.sh$' checksums.txt | sha256sum -c -)

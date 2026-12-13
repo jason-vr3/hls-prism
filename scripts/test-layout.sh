@@ -24,19 +24,43 @@ if [[ $* == *ifconfig.me* ]]; then echo 127.0.0.1; exit; fi
 cp "$FIXTURE/release/$(basename "${!#}")" "${!#}"
 EOF
 export FIXTURE=$work
+(
+  printf 'MemTotal: 7720160 kB\nMemAvailable: 6691924 kB\n' > "$work/mem"
+  printf 'cpu  125 0 0 175 0 0 0 0 90 0\n' > "$work/stat"
+  source <(sed -n '/^memory_usage()/,/^menu_stats()/p' scripts/menu.sh |
+    sed -e '$d' -e "s|/proc/meminfo|$work/mem|g" -e "s|/proc/stat|$work/stat|g")
+  [[ $(memory_usage) == '1004/7539 MB' ]]
+  cpu_total=200 cpu_idle=100
+  sample_cpu
+  [[ $cpu_pct == 25.0 ]]
+  sample_cpu
+  [[ $cpu_pct == -- ]]
+)
 printf '#!/bin/sh\nexit 0\n' > "$work/bin/systemctl"
 cat > "$project/hls-prism" <<'EOF'
 #!/bin/sh
 case $1 in
   import) exec "$FIXTURE/importer" "$@" ;;
-  version) echo "hls-prism v2.3.4" ;;
-  stats) if [ "$2" = --menu ]; then [ -z "$NO_STATS" ] || exit 1; echo "5 3 2 32.6 128"; exit; fi; echo '{"channels":1}' ;;
+  version) echo "hls-prism v2.3.5" ;;
+  stats)
+    if [ -n "$LEGACY_STATS" ]; then
+      [ "$2" != --menu ] || exit 2
+      echo '运行时长: 1h | 源频道: 7 | 输出流: 9 | Token 用户: 2 | Loading: off'
+      echo '内存缓存: 1.25 / 32 MB (2 项)'
+      echo '--- 各用户流量与在线状态 (近 5 分钟) ---'
+      echo '  main 在线: 2 并发: 0'
+      echo '  sub 在线: 1 并发: 1'
+      echo '--- 各频道在线状态 (近 5 分钟) ---'
+      echo '  ch1 在线: 3 流量: 1'
+      exit
+    fi
+    if [ "$2" = --menu ]; then [ -z "$NO_STATS" ] || exit 1; echo "5 3 2 32.6 128"; exit; fi; echo '{"channels":1}' ;;
 esac
 EOF
 chmod +x "$work/bin/"* "$project/hls-prism" "$project/scripts/menu.sh"
 cp "$project/scripts/menu.sh" "$work/release/"
 cp "$project/hls-prism" "$work/release/hls-prism-linux-amd64"
-echo v2.3.4 > "$work/release/version.txt"
+echo v2.3.5 > "$work/release/version.txt"
 (cd "$work/release" && sha256sum menu.sh hls-prism-* version.txt > checksums.txt)
 git init -q -b main "$project"
 git -C "$project" add scripts go.mod
@@ -45,7 +69,7 @@ git clone -q "$project" "$work/upstream"
 echo updated > "$work/upstream/updated"
 git -C "$work/upstream" add updated
 git -C "$work/upstream" -c user.name=test -c user.email=test@example.org commit -qm release
-git -C "$work/upstream" tag v2.3.4
+git -C "$work/upstream" tag v2.3.5
 for invalid in 'hls-menu # menu' 0 65536 19090; do
   if RELAY_PORT="$invalid" sh "$project/scripts/install.sh" </dev/null; then exit 1; fi
   test ! -e "$project/prism.env"
@@ -75,6 +99,9 @@ for label in '1) 1080p' '2) 720p' '3) 480p' '0) 恢复频道默认'; do
 done
 printf '0' | NO_STATS=1 "$work/bin/hls-menu" > "$work/log"
 grep -q '统计不可用' "$work/log"
+printf '0' | LEGACY_STATS=1 "$work/bin/hls-menu" > "$work/log"
+grep -q '频道数量：7.*用户数量：2.*在线人数：3' "$work/log"
+grep -q '内存缓存：1.25 / 32 MB' "$work/log"
 printf '#!/bin/sh\nexit 1\n' > "$work/bin/systemctl"
 printf '0' | "$work/bin/hls-menu" > "$work/log"
 grep -q '已停止' "$work/log"
@@ -156,6 +183,8 @@ mkdir -p "$project/config/tokens"
 printf '0' | bash "$project/scripts/menu.sh" > "$work/log"
 grep -Fq "$project/config" "$work/log"
 for item in {1..8}; do grep -q "^  $item)" "$work/log"; done
+export OLD_ID=sha256:$(printf 'a%.0s' {1..64})
+export SHARED_ID=sha256:$(printf 'b%.0s' {1..64})
 cat > "$work/bin/docker" <<'EOF'
 #!/bin/bash
 case "$*" in
@@ -166,22 +195,31 @@ case "$*" in
   'inspect -f {{range .Mounts}}'*) echo "$FIXTURE/project/config" ;;
   'ps -aq --no-trunc') echo id ;;
   'compose down') touch "$FIXTURE/down" ;;
-  'image ls '*) printf '%s\n' other:latest hls-prism:rollback ghcr.io/jason-vr3/hls-prism:latest ghcr.io/jason-vr3/hls-prism:v2.2.1 ;;
+  'image ls '*) printf '%s\n' 'other:latest other' 'hls-prism:rollback rollback' 'ghcr.io/jason-vr3/hls-prism:latest busy' 'ghcr.io/jason-vr3/hls-prism:v2.2.1 idle' \
+    "ghcr.io/jason-vr3/hls-prism:<none> $OLD_ID" "ghcr.io/jason-vr3/hls-prism:<none> $SHARED_ID" ;;
+  'image inspect -f {{if '*"$SHARED_ID") printf '0\nother@sha256:123\n' ;;
+  'image inspect -f {{if '*"$OLD_ID") echo 0 ;;
+  'image inspect -f {{.Id}} sha256:'*) echo "${!#}" ;;
   'image inspect -f {{index '*rollback) echo unknown ;;
   'image inspect -f {{index '*) echo https://github.com/jason-vr3/hls-prism ;;
   'image inspect -f {{.Id}} '*latest) echo busy ;;
   'image inspect -f {{.Id}} '*) echo idle ;;
   'ps -aq --filter ancestor=busy') echo other ;;
   'ps -aq --filter ancestor=idle') exit 0 ;;
+  'ps -aq --filter ancestor=sha256:'*) exit 0 ;;
+  'ps -a --format '*|'network ls '*|'volume ls '*) exit 0 ;;
   'image rm '*) echo "$3" >> "$FIXTURE/deleted" ;;
   *) exit 1 ;;
 esac
 EOF
 chmod +x "$work/bin/docker"
 printf 'DELETE\nDELETE\nDELETE\nDELETE\n' | bash "$work/cleanup.sh" --clean-images
-[[ $(cat "$work/deleted") == ghcr.io/jason-vr3/hls-prism:v2.2.1 ]]
+[[ $(cat "$work/deleted") == "$(printf 'ghcr.io/jason-vr3/hls-prism:v2.2.1\n%s' "$OLD_ID")" ]]
 ln -s "$project/scripts/menu.sh" "$work/bin/hls-prism-menu"
-printf '2\nDELETE ALL\n' | PRISM_BACKEND=docker bash "$project/scripts/menu.sh" --uninstall
+printf '2\nDELETE ALL\n' | PRISM_BACKEND=docker bash "$project/scripts/menu.sh" --uninstall > "$work/log"
+grep -Fq "已不存在 $project" "$work/log"
+grep -q '容器：未发现匹配项' "$work/log"
+grep -q '镜像：hls-prism:rollback' "$work/log"
 test ! -L "$work/bin/hls-prism-menu"
 test -e "$work/down"
 test ! -e "$project"

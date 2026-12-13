@@ -8,84 +8,47 @@ SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd || echo "$SCRIPT_DIR")"
 CONTAINER="${PRISM_CONTAINER:-hls-prism}"
 
-# --- 后端自动检测 ---
-BACKEND="${PRISM_BACKEND:-}"
-DOCKER_DIR=""
-project=${PRISM_PROJECT_DIR:-$ROOT_DIR}
-unit_file=/etc/systemd/system/hls-prism.service
-service_env=""
-if [[ -f $unit_file ]]; then
-  service_env=$(sed -n 's|^EnvironmentFile=\(/.*/prism\.env\)$|\1|p' "$unit_file")
-elif [[ -f /etc/init.d/hls-prism ]]; then
-  service_env=$(sed -n 's|.*\] \&\& \. "\(/.*/prism\.env\)".*|\1|p' /etc/init.d/hls-prism)
-fi
+# Compose follows its project; native upgrades follow the registered service.
+project=$(cd "${PRISM_PROJECT_DIR:-$ROOT_DIR}" && pwd -P) || exit 1
+BACKEND=${PRISM_BACKEND:-}
 if [[ -z $BACKEND ]]; then
-  if [[ -f $project/docker-compose.yml ]] && command -v docker >/dev/null &&
-     [[ $(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$CONTAINER" 2>/dev/null) == "$project" ]]; then
-    BACKEND=docker
-    DOCKER_DIR=$project
-  elif [[ -n $service_env || -n ${INSTALL_DIR:-} || -f $project/prism.env || -f $SCRIPT_DIR/prism.env ]]; then
-    BACKEND=baremetal
-  fi
-fi
-if [[ -z $BACKEND ]]; then
-  if [[ -f $project/docker-compose.yml || -f $SCRIPT_DIR/docker-compose.yml ]]; then
+  if [[ -f $project/docker-compose.yml && ! -f $project/prism.env ]] &&
+     { [[ -f $project/.env ]] || [[ $(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$CONTAINER" 2>/dev/null) == "$project" ]]; }; then
     BACKEND=docker
   else
     BACKEND=baremetal
   fi
 fi
-[[ $BACKEND == baremetal || $BACKEND == docker ]] || exit 1
 
-if [ "$BACKEND" = docker ]; then
-  if [ -n "${PRISM_PROJECT_DIR:-}" ]; then
-    DOCKER_DIR=$(cd "$PRISM_PROJECT_DIR" && pwd -P) || exit 1
-    [ -f "$DOCKER_DIR/docker-compose.yml" ] || { echo "请进入原 Compose 项目目录"; exit 1; }
-  fi
-  if [ -z "$DOCKER_DIR" ]; then
-    if [ -f "$SCRIPT_DIR/docker-compose.yml" ]; then DOCKER_DIR="$SCRIPT_DIR"
-    elif [ -f "$ROOT_DIR/docker-compose.yml" ]; then DOCKER_DIR="$ROOT_DIR"
-    else DOCKER_DIR="$SCRIPT_DIR"; fi
-  fi
-  [ -f "$DOCKER_DIR/.env" ] && set -a && . "$DOCKER_DIR/.env" && set +a
-  CONFIG_DIR="$DOCKER_DIR/config"
-  ENV_FILE="$DOCKER_DIR/.env"
-  RELAY_HOST="${RELAY_HOST:-127.0.0.1}"
-  RELAY_PORT="${RELAY_PORT:-8080}"
-  CACHE_MB="${CACHE_MB:-128}"
-  ADMIN_ADDR="${ADMIN_ADDR:-127.0.0.1:19090}"
-else
-  if [[ -n $service_env ]]; then
-    if [[ -n ${INSTALL_DIR:-} && $INSTALL_DIR/prism.env != "$service_env" ]]; then
-      echo "指定目录与当前服务 $service_env 冲突"; exit 1
-    fi
-    INSTALL_DIR=${service_env%/prism.env}
-    if [[ -f $project/prism.env && $project/prism.env != "$service_env" ]]; then
-      echo "目录冲突，当前服务使用 $service_env，请从该目录操作"; exit 1
-    fi
-  elif [[ -z ${INSTALL_DIR:-} ]]; then
-    if [[ -f $project/prism.env ]]; then INSTALL_DIR=$project
-    elif [[ -f $SCRIPT_DIR/prism.env ]]; then INSTALL_DIR=$SCRIPT_DIR
-    elif [[ -f /opt/hls-prism/prism.env && ! -f $project/config/channels.conf ]]; then INSTALL_DIR=/opt/hls-prism
-    else echo "未找到匹配的裸机服务，请检查实际运行目录"; exit 1
-    fi
-  fi
-  ENV_FILE="$INSTALL_DIR/prism.env"
-  [[ -f $ENV_FILE ]] || { echo "未找到裸机环境文件 $ENV_FILE，请核实安装路径和部署方式"; exit 1; }
-  [ -f "$ENV_FILE" ] && . "$ENV_FILE"
-  CONFIG_DIR="${CONFIG_DIR:-$INSTALL_DIR/config}"
-  PRISM_BIN=/usr/local/bin/hls-prism
-  if [[ -x $INSTALL_DIR/hls-prism ]] && {
-    grep -Fqx "ExecStart=$INSTALL_DIR/hls-prism serve" "$unit_file" 2>/dev/null ||
-    grep -Fq "command \"$INSTALL_DIR/hls-prism\" serve" /etc/init.d/hls-prism 2>/dev/null
-  }; then
+case "$BACKEND" in
+  docker)
+    DOCKER_DIR=$project
+    [[ -f $DOCKER_DIR/docker-compose.yml ]] || { echo "请进入原 Compose 项目目录"; exit 1; }
+    ENV_FILE=$DOCKER_DIR/.env
+    if [[ -f $ENV_FILE ]]; then set -a; . "$ENV_FILE"; set +a; fi
+    CONFIG_DIR=$DOCKER_DIR/config
+    ;;
+  baremetal)
+    INSTALL_DIR=/root/hls-prism
     PRISM_BIN=$INSTALL_DIR/hls-prism
-  fi
-  RELAY_HOST="${RELAY_HOST:-127.0.0.1}"
-  RELAY_PORT="${RELAY_PORT:-8080}"
-  CACHE_MB="${CACHE_MB:-128}"
-  ADMIN_ADDR="${ADMIN_ADDR:-127.0.0.1:19090}"
-fi
+    unit=/etc/systemd/system/hls-prism.service
+    init=/etc/init.d/hls-prism
+    if grep -Fqx 'EnvironmentFile=/opt/hls-prism/prism.env' "$unit" 2>/dev/null ||
+       { [[ ! -f $unit ]] && grep -Fq '/opt/hls-prism/prism.env' "$init" 2>/dev/null; }; then
+      INSTALL_DIR=/opt/hls-prism
+      PRISM_BIN=/usr/local/bin/hls-prism
+    fi
+    ENV_FILE=$INSTALL_DIR/prism.env
+    [[ -f $ENV_FILE ]] || { echo "缺少服务配置 $ENV_FILE，请检查安装状态"; exit 1; }
+    . "$ENV_FILE"
+    CONFIG_DIR=${CONFIG_DIR:-$INSTALL_DIR/config}
+    ;;
+  *) echo "未知部署方式 $BACKEND"; exit 1 ;;
+esac
+RELAY_HOST=${RELAY_HOST:-127.0.0.1}
+RELAY_PORT=${RELAY_PORT:-8080}
+CACHE_MB=${CACHE_MB:-128}
+ADMIN_ADDR=${ADMIN_ADDR:-127.0.0.1:19090}
 
 CHANNELS_CONF="$CONFIG_DIR/channels.conf"
 TOKEN_DIR="$CONFIG_DIR/tokens"
@@ -150,6 +113,7 @@ compose_up() {
 }
 
 main_token() {
+  [ -r "$TOKEN_DIR/main.txt" ] || return 0
   tr -d ' \n\r' < "$TOKEN_DIR/main.txt" 2>/dev/null || true
 }
 
@@ -444,7 +408,7 @@ change_port_menu() {
   echo ""
   read -rp "新端口 [回车取消]: " np
   [ -z "$np" ] && return
-  case "$np" in ''|*[!0-9]*) fail "端口只能是数字"; pause; return;; esac
+  case "$np" in ''|*[!0-9]*|0*|??????*|19090) fail "请输入有效端口，避开管理端口 19090"; pause; return;; esac
   if [ "$np" -lt 1 ] || [ "$np" -gt 65535 ]; then fail "端口范围 1-65535"; pause; return; fi
   if [ "$np" = "$RELAY_PORT" ]; then warn "已经是 $np，不用改"; pause; return; fi
   if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -Eq ":${np}[[:space:]]"; then
@@ -647,30 +611,6 @@ submenu_service() {
   done
 }
 
-# Link only identical menus. The running service remains the authority for data.
-link_project_menu() (
-  set -eu
-  local legacy="$INSTALL_DIR/menu.sh" source="$project/scripts/menu.sh" answer
-  [[ $EUID == 0 && $service_env == "$ENV_FILE" && -f $legacy && ! -L $legacy &&
-     -f $source && ! -L $source && -f $project/go.mod && -L /usr/local/bin/hls-prism-menu &&
-     $(readlink /usr/local/bin/hls-prism-menu) == "$legacy" ]] ||
-    { fail "请从原项目目录执行 bash scripts/menu.sh，确认旧服务使用独立菜单"; exit 1; }
-  grep -qx 'module github.com/jason-vr3/hls-prism' "$project/go.mod"
-  [[ ! -f $project/.env && ! -f $project/config/channels.conf || $project/config -ef $CONFIG_DIR ]] ||
-    { fail "发现另一套配置，请先核实，取消关联"; exit 1; }
-  [[ $(sha256sum < "$legacy") == "$(sha256sum < "$source")" ]] ||
-    { fail "菜单内容不同，请先用第 6 项同步升级"; exit 1; }
-  echo "将 $legacy 关联到 $source，服务继续使用 $CONFIG_DIR。项目目录今后须保留。"
-  read -rp "输入 LINK 确认: " answer
-  [[ $answer == LINK ]] || exit 0
-  umask 077
-  local lock="$INSTALL_DIR/.prism-maintenance"
-  mkdir "$lock"
-  trap 'rm -f "$lock/menu.sh"; rmdir "$lock"' EXIT
-  ln -s "$source" "$lock/menu.sh"
-  mv -f "$lock/menu.sh" "$legacy"
-  ok "已统一菜单入口"
-)
 
 # Maintenance runs in a subshell so a failed operation cannot fall through.
 prism_compose() {
@@ -945,7 +885,7 @@ main_menu() {
     T=$(main_token)
 
     menu_header "hls-prism 管理  ·  :$RELAY_PORT ($BACKEND)"
-    echo "  菜单 v2.2.1  ·  配置目录 $CONFIG_DIR"
+    echo "  菜单 v2.2.2  ·  配置目录 $CONFIG_DIR"
     echo -e "  状态: $st_txt  ·  地址: $hp  ·  缓存: ${CACHE_MB}MB"
     printf "%s\n" "$cpu_line"
     printf "  带宽: ↓ %s Mbps  ↑ %s Mbps  (2秒刷新)\n" "$rx_mbps" "$tx_mbps"
@@ -957,9 +897,6 @@ main_menu() {
     echo "  5) 用户清晰度与订阅"
     echo "  6) 升级软件"
     echo "  7) 卸载软件（保留配置）"
-    if [[ $BACKEND == baremetal && -f $INSTALL_DIR/menu.sh && ! -L $INSTALL_DIR/menu.sh ]]; then
-      echo "  8) 关联已有项目菜单（可选）"
-    fi
     echo ""
     echo "  0) 退出 (按 0，不用回车)"
     echo ""
@@ -981,7 +918,6 @@ main_menu() {
         5) profiles_menu ;;
         6) maintenance_menu upgrade ;;
         7) maintenance_menu remove ;;
-        8) if [[ $BACKEND == baremetal ]]; then link_project_menu; pause; fi ;;
         0) echo "再见"; exit 0 ;;
         *) ;;
       esac

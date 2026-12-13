@@ -2,12 +2,12 @@
 
 轻量级、**零磁盘写入**、**0 秒真按需**的私有 HLS 边缘代理与清晰度分光网关。
 
-把你有权访问的标准 HLS（RFC 8216）直播源通过自有节点中转，支持**按清晰度动态拆分**（一条主列表自动分光出 `720p` 低带宽路和 `1080p` 高清路）、**每用户独立 Token 鉴权**、**内存微缓存多人共享回源**，以及 **TiviMate / APTV 在线 M3U 订阅**。
+把你有权访问的标准 HLS（RFC 8216）直播源通过自有节点中转，支持**按清晰度动态拆分**（按源站档位提供 480p、720p 和 1080p）、**每用户独立 Token 鉴权**、**内存微缓存多人共享回源**，以及 **TiviMate / APTV 在线 M3U 订阅**。
 
 ## 核心特性
 
 - **0 秒真按需，极度省流量**：纯请求驱动代理，没人看时 0 CPU、0 回源流量；换台或关播放器当秒停止回源，无后台空转浪费。
-- **动态分光 720p / 1080p**：自动解析标准 HLS Master Playlist 的 `RESOLUTION` / `BANDWIDTH`，无需硬编码特定源站路径；同时自动保留音视频分离轨（含多语音轨）与合流轨，并自动中转跨域名 AES-128 密钥。
+- **动态分光 480p / 720p / 1080p**：自动解析标准 HLS Master Playlist 的 `RESOLUTION` / `BANDWIDTH`，无需硬编码特定源站路径；同时自动保留音视频分离轨（含多语音轨）与合流轨，并自动中转跨域名 AES-128 密钥。
 - **内存微缓存 + `singleflight` 去重**：分片缓存全在 RAM 中（默认上限 128MB），**零硬盘写入**（保护路由器闪存与 VPS SSD）；多人同时看同一台、或同时看 720p/1080p 共用音轨时，节点只向源站拉 1 份流量。
 - **全平台统一部署**：单二进制零外部依赖（无需安装 FFmpeg、Nginx、Python），一套代码同时支持：
   - **Docker**（约 14MB 多架构镜像：`linux/amd64`、`linux/arm64`、`linux/arm/v7`）
@@ -33,7 +33,7 @@ docker compose up -d
 bash scripts/menu.sh                      # 进入交互式管理菜单
 ```
 
-首次启动会自动生成 `config/tokens/main.txt`，在菜单主界面或 `docker logs hls-prism` 即可看到在线 M3U 订阅地址。
+首次启动会自动生成 `config/tokens/main.txt`，在菜单主界面 即可看到在线 M3U 订阅地址。
 
 ### 方式二：纯软件裸机一键安装（Ubuntu / Debian VPS & OpenWrt）
 
@@ -51,12 +51,13 @@ hls-prism-menu                            # 进入交互式管理菜单
 一行一个源，用 `|` 分隔，改完后 **3 秒内自动热重载**（无需重启服务）：
 
 ```text
-# 格式：频道id|显示名|分组名|主列表URL|输出档位(720p,1080p,auto)
-ch1|示例频道 1|Live|https://origin.example.com/live/ch1/master.m3u8|720p,1080p
+# 格式：频道id|显示名|分组名|主列表URL|输出档位(480p,720p,1080p,auto)
+ch1|示例频道 1|Live|https://origin.example.com/live/ch1/master.m3u8|480p,720p,1080p
 ch2|示例频道 2|Live|https://origin.example.com/live/ch2/master.m3u8|720p,1080p
 ```
 
 对应输出链接：
+- 480p：`http://<HOST>:<PORT>/<token>/ch1-sd/index.m3u8`
 - 720p：`http://<HOST>:<PORT>/<token>/ch1/index.m3u8`
 - 1080p：`http://<HOST>:<PORT>/<token>/ch1-fhd/index.m3u8`
 - 在线 M3U 订阅：`http://<HOST>:<PORT>/<token>/playlist.m3u`
@@ -77,3 +78,15 @@ ch2|示例频道 2|Live|https://origin.example.com/live/ch2/master.m3u8|720p,108
 ## License
 
 MIT
+
+## 开发版运行说明
+
+主菜单第 5 项按用户名选择 1080p、720p、480p，允许多选，例如输入 `2,3`。选择 0 恢复频道默认。覆盖配置在 `config/tokens/用户名.profiles`，内容示例为 `720p,480p`。不要将此目录提交到仓库。管理员更改后，客户端刷新原 `playlist.m3u` 即可。已经取消的档位在下次请求时失效，可能中断该档位的观看。
+
+用户配置覆盖每个频道的默认档位。在线订阅并发检查主列表（最多五路，等待上限 2.5 秒），已知分辨率只列出精确匹配的档位。探测失败时保留配置项，避免暂时丢失频道。无分辨率信息的主列表仅能按最低带宽选流，单码率媒体列表直接透传，均不能保证实际分辨率。没有转码。命令行离线清单只展示配置，实际可用性以在线订阅为准。
+
+`PLAYBACK_MODE=balanced` 默认在媒体列表刷新时预取最新一片，`smooth` 尝试最近两片。全局最多四个并行预取，不轮询空闲频道，不主动改变播放器直播延迟。修改模式后重启服务或重新创建容器。建议 OpenWrt 先使用 balanced。大于 16 MiB 的单个对象会明确报错，Range 在完整对象缓存后处理，不支持超大单文件分段。切换版本或服务重启后，已打开的频道如访问旧子链接，请重新开台。
+
+升级 OpenWrt 需要同步替换旧 procd 启动脚本，删除旧版等待片命令行参数。Docker 本地开发版使用 `docker compose up -d --build --pull never`，并检查实际运行版本。日志不再打印订阅凭据。仅在可信网络或 HTTPS 反向代理后使用，管理端口保持在回环地址。
+
+在 Linux 上使用 Go 1.23 或更高版本运行 `bash scripts/verify.sh`，执行脚本语法检查、静态检查、模拟源测试和临时编译。安装 GCC 并启用 CGO 时还运行竞态检测。该脚本不启动生产服务。

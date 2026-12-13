@@ -37,7 +37,6 @@ if [ "$BACKEND" = docker ]; then
   RELAY_HOST="${RELAY_HOST:-127.0.0.1}"
   RELAY_PORT="${RELAY_PORT:-8080}"
   CACHE_MB="${CACHE_MB:-128}"
-  LOADING_MODE="${LOADING_MODE:-off}"
   ADMIN_ADDR="${ADMIN_ADDR:-127.0.0.1:19090}"
 else
   INSTALL_DIR="${INSTALL_DIR:-/opt/hls-prism}"
@@ -47,7 +46,6 @@ else
   RELAY_HOST="${RELAY_HOST:-127.0.0.1}"
   RELAY_PORT="${RELAY_PORT:-8080}"
   CACHE_MB="${CACHE_MB:-128}"
-  LOADING_MODE="${LOADING_MODE:-off}"
   ADMIN_ADDR="${ADMIN_ADDR:-127.0.0.1:19090}"
 fi
 
@@ -104,9 +102,9 @@ svc_restart() {
 
 compose_up() {
   if docker compose version >/dev/null 2>&1; then
-    (cd "$DOCKER_DIR" && RELAY_PORT="$RELAY_PORT" CACHE_MB="$CACHE_MB" LOADING_MODE="$LOADING_MODE" docker compose up -d)
+    (cd "$DOCKER_DIR" && RELAY_PORT="$RELAY_PORT" CACHE_MB="$CACHE_MB" docker compose up -d)
   elif command -v docker-compose >/dev/null 2>&1; then
-    (cd "$DOCKER_DIR" && RELAY_PORT="$RELAY_PORT" CACHE_MB="$CACHE_MB" LOADING_MODE="$LOADING_MODE" docker-compose up -d)
+    (cd "$DOCKER_DIR" && RELAY_PORT="$RELAY_PORT" CACHE_MB="$CACHE_MB" docker-compose up -d)
   else
     fail "找不到 docker compose"
     return 1
@@ -153,6 +151,7 @@ list_endpoints() {
       for (i=1; i<=n; i++) {
         p = tolower(ps[i]); gsub(/[ \t]/, "", p)
         if (p == "720p") print id "|" name "|720p|" grp "|" url
+        else if (p == "480p") print id "-sd|" name "|480p|" grp "|" url
         else if (p == "1080p") print id "-fhd|" name "|1080p|" grp "|" url
         else if (p == "auto") print id "-auto|" name "|auto|" grp "|" url
       }
@@ -268,7 +267,7 @@ test_upstream() {
 
 test_downstream() {
   clear
-  echo -e "${C_BOLD}====== 测试下游 720p / 1080p 播放链路 (端口 $RELAY_PORT) ======${C_RESET}"
+  echo -e "${C_BOLD}====== 测试下游 480p / 720p / 1080p 播放链路 (端口 $RELAY_PORT) ======${C_RESET}"
   echo ""
   local T
   T=$(main_token)
@@ -376,7 +375,9 @@ gen_m3u_menu() {
   echo "  http://$hp/$T/playlist.m3u"
   echo ""
   info "本地静态清单内容："
-  prism_cli token m3u "$name" | tee "$CONFIG_DIR/channels-$name.m3u"
+  local data
+  data=$(curl -fsS --max-time 12 "http://127.0.0.1:$RELAY_PORT/$T/playlist.m3u") || { fail "订阅获取失败"; pause; return; }
+  printf '%s\n' "$data" | tee "$CONFIG_DIR/channels-$name.m3u"
   echo ""
   ok "已同步保存到 $CONFIG_DIR/channels-$name.m3u"
   pause
@@ -470,44 +471,56 @@ change_cache_menu() {
   pause
 }
 
-change_loading_mode_menu() {
-  clear
-  echo -e "${C_BOLD}====== 改 Loading 等待片模式 ======${C_RESET}"
-  echo "当前模式: $LOADING_MODE"
-  echo ""
-  echo "  1) off      - 关闭（默认，纯透传 + 后台并行预热，快网零延迟）"
-  echo "  2) fallback - 慢源/故障兜底（上游 >1.5s 或出错时显示 23KB Loading 画面，正常时不插片）"
-  echo "  3) always   - 冷切先显 Loading（每次冷开先 0.2s 亮屏显示 Loading，同时后台预热分片）"
-  echo "  0) 取消"
-  echo ""
-  read -rp "请选择 [0-3]: " sel
-  local nm=""
-  case "$sel" in
-    1) nm="off" ;;
-    2) nm="fallback" ;;
-    3) nm="always" ;;
-    0|'') return ;;
-    *) warn "无效选项"; pause; return ;;
+profiles_menu() {
+  local user file p choice tmp token port data
+  menu_header "用户清晰度与订阅"
+  for file in "$TOKEN_DIR"/*.txt; do
+    [ -f "$file" ] || continue
+    user=$(basename "$file" .txt)
+    p="频道默认"
+    if [ -f "$TOKEN_DIR/$user.profiles" ]; then p=$(cat "$TOKEN_DIR/$user.profiles"); fi
+    printf "  %s  [%s]\n" "$user" "$p"
+  done
+  read -rp "用户名（留空返回）: " user || return
+  [ -n "$user" ] || return
+  if [[ "$user" == */* || "$user" == *..* || ! -f "$TOKEN_DIR/$user.txt" ]]; then
+    fail "用户不存在"; pause; return
+  fi
+  file="$TOKEN_DIR/$user.profiles"
+  echo "1) 1080p    2) 720p    3) 480p    0) 恢复频道默认"
+  read -rp "多选用逗号分隔，如 2,3。回车仅查看链接: " choice || return
+  case "$choice" in
+    "") ;;
+    0) rm -f "$file" || { fail "无法恢复默认"; pause; return; } ;;
+    *)
+      if ! [[ "$choice" =~ ^[123](,[123])*$ ]]; then
+        fail "请输入 1、2、3 或其组合"; pause; return
+      fi
+      p=""
+      [[ "$choice" == *1* ]] && p="1080p,"
+      [[ "$choice" == *2* ]] && p="${p}720p,"
+      [[ "$choice" == *3* ]] && p="${p}480p,"
+      tmp=$(mktemp "$TOKEN_DIR/.profiles-XXXXXX") || return
+      if ! printf '%s\n' "${p%,}" > "$tmp" || ! mv -f "$tmp" "$file"; then
+        rm -f "$tmp"; fail "保存失败"; pause; return
+      fi ;;
   esac
-  if [ "$nm" = "$LOADING_MODE" ]; then warn "当前已经是 $nm，不用改"; pause; return; fi
-  cp "$ENV_FILE" "${ENV_FILE}.bak" 2>/dev/null || true
-  if [ -f "$ENV_FILE" ] && grep -q '^LOADING_MODE=' "$ENV_FILE"; then
-    sed -i "s/^LOADING_MODE=.*/LOADING_MODE=$nm/" "$ENV_FILE"
-  else
-    printf '\nLOADING_MODE=%s\n' "$nm" >> "$ENV_FILE"
+  if [ -n "$choice" ]; then
+    prism_cli reload || { warn "已写入，服务未确认加载，请检查状态"; pause; return; }
+    ok "已重载，请在播放器中刷新原订阅"
   fi
-  LOADING_MODE="$nm"
-  if [ "$BACKEND" = baremetal ]; then
-    svc_restart
+  token=$(tr -d ' \r\n' < "$TOKEN_DIR/$user.txt")
+  port="$RELAY_PORT"
+  echo "http://$(host_port_str)/$token/playlist.m3u"
+  if data=$(curl -fsS --max-time 12 "http://127.0.0.1:$port/$token/playlist.m3u"); then
+    printf '%s\n' "$data"
+    if ! [[ "$data" == *"#EXTINF"* ]]; then warn "所选档位没有匹配频道"; fi
   else
-    compose_up
+    warn "暂时无法获取实际订阅内容"
   fi
-  sleep 2
-  svc_running && ok "Loading 模式已切换为: $nm" || fail "重启失败"
   pause
 }
 
-# ---------- 子菜单 ----------
 submenu_status() {
   while true; do
     menu_header "状态与监控 ($BACKEND)"
@@ -533,7 +546,7 @@ submenu_channel() {
     menu_header "频道管理"
     echo "  1) 查看频道与输出流列表"
     echo "  2) 测试上游源站连通性"
-    echo "  3) 测试下游 720p / 1080p 链路"
+    echo "  3) 测试下游 480p / 720p / 1080p 链路"
     echo "  4) 编辑 channels.conf（自动热重载）"
     echo ""
     echo "  0) 返回主菜单"
@@ -581,17 +594,15 @@ submenu_service() {
     echo "  2) 重启服务"
     echo "  3) 改对外端口（带占用检查）"
     echo "  4) 改内存微缓存上限"
-    echo "  5) 改 Loading 等待片模式 (当前: $LOADING_MODE)"
     echo ""
     echo "  0) 返回主菜单"
     echo ""
-    read -rp "请选择 [0-5]: " o || return
+    read -rp "请选择 [0-4]: " o || return
     case "$o" in
       1) reload_menu ;;
       2) restart_service_menu ;;
       3) change_port_menu ;;
       4) change_cache_menu ;;
-      5) change_loading_mode_menu ;;
       0) return ;;
       *) warn "无效选项"; sleep 1 ;;
     esac
@@ -632,7 +643,7 @@ main_menu() {
     T=$(main_token)
 
     menu_header "hls-prism 管理  ·  :$RELAY_PORT ($BACKEND)"
-    echo -e "  状态: $st_txt  ·  地址: $hp  ·  缓存: ${CACHE_MB}MB  ·  Loading: $LOADING_MODE"
+    echo -e "  状态: $st_txt  ·  地址: $hp  ·  缓存: ${CACHE_MB}MB"
     printf "%s\n" "$cpu_line"
     printf "  带宽: ↓ %s Mbps  ↑ %s Mbps  (2秒刷新)\n" "$rx_mbps" "$tx_mbps"
     echo ""
@@ -640,6 +651,7 @@ main_menu() {
     echo "  2) 频道管理"
     echo "  3) 用户 / Token 管理"
     echo "  4) 服务管理"
+    echo "  5) 用户清晰度与订阅"
     echo ""
     echo "  0) 退出 (按 0，不用回车)"
     echo ""
@@ -648,7 +660,7 @@ main_menu() {
       echo "  http://$hp/$T/playlist.m3u"
     fi
     echo ""
-    echo "  (2秒自动刷新，按 1-4 选择，0 退出)"
+    echo "  (2秒自动刷新，按 1-5 选择，0 退出)"
 
     opt=""
     if read -t 2 -n 1 -s opt 2>/dev/null; then
@@ -658,6 +670,7 @@ main_menu() {
         2) submenu_channel ;;
         3) submenu_token ;;
         4) submenu_service ;;
+        5) profiles_menu ;;
         0) echo "再见"; exit 0 ;;
         *) ;;
       esac

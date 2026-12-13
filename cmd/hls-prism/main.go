@@ -24,7 +24,7 @@ import (
 	"github.com/jason-vr3/hls-prism/internal/stats"
 )
 
-var version = "v2.0.0"
+var version = "v2.2.0-dev"
 
 func envOr(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -93,14 +93,13 @@ func cmdServe(args []string) {
 	publicPort := fs.String("public-port", envOr("RELAY_PORT", "8080"), "Public port for generated links")
 	cacheMB := fs.Int("cache-mb", envIntOr("CACHE_MB", 128), "In-memory micro-cache size in MB")
 	maxConns := fs.Int("max-conns", envIntOr("MAX_CONNS_PER_TOKEN", 8), "Max concurrent connections per token (0 = unlimited)")
-	loadingMode := fs.String("loading-mode", envOr("LOADING_MODE", "off"), "Loading slate mode: off | fallback | always")
 	_ = fs.Parse(args)
 
 	channelsPath := filepath.Join(*configDir, "channels.conf")
 	tokensDir := filepath.Join(*configDir, "tokens")
 
 	// Auto-create main token on first run so it works out of the box
-	mainTok, created, err := config.EnsureMainToken(tokensDir)
+	_, created, err := config.EnsureMainToken(tokensDir)
 	if err != nil {
 		log.Fatalf("init tokens dir failed: %v", err)
 	}
@@ -119,13 +118,14 @@ func cmdServe(args []string) {
 	mc.StartJanitor(30*time.Second, stop)
 	store.StartWatcher(3*time.Second, stop, log.Printf)
 
+	smooth := envOr("PLAYBACK_MODE","balanced") == "smooth"
 	srv := server.New(server.Options{
 		ListenAddr:       *listen,
 		AdminAddr:        *admin,
 		PublicHost:       *publicHost,
 		PublicPort:       *publicPort,
 		MaxConnsPerToken: *maxConns,
-		LoadingMode:      *loadingMode,
+		Smooth: smooth,
 	}, store, mc, tr)
 
 	pubHTTP := &http.Server{
@@ -133,6 +133,7 @@ func cmdServe(args []string) {
 		Handler:           srv.PublicHandler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		WriteTimeout:      45 * time.Second,
 	}
 	adminHTTP := &http.Server{
 		Addr:              *admin,
@@ -140,16 +141,8 @@ func cmdServe(args []string) {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Printf("hls-prism %s started | listen=%s admin=%s cache=%dMB max_conns=%d loading=%s | channels=%d endpoints=%d tokens=%d",
-		version, *listen, *admin, *cacheMB, *maxConns, *loadingMode, store.ChannelCount(), store.EndpointCount(), store.TokenCount())
-
-	if mainTok != "" && store.EndpointCount() > 0 {
-		hostPort := *publicHost
-		if *publicPort != "" && *publicPort != "80" {
-			hostPort = fmt.Sprintf("%s:%s", *publicHost, *publicPort)
-		}
-		log.Printf("main M3U subscription: http://%s/%s/playlist.m3u", hostPort, mainTok)
-	}
+	log.Printf("hls-prism %s started | listen=%s admin=%s cache=%dMB max_conns=%d smooth=%t | channels=%d endpoints=%d tokens=%d",
+		version, *listen, *admin, *cacheMB, *maxConns, smooth, store.ChannelCount(), store.EndpointCount(), store.TokenCount())
 
 	go func() {
 		if err := adminHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -226,7 +219,7 @@ func cmdToken(args []string) {
 			tok := users[u]
 			fmt.Printf("=== %s ===\n", u)
 			fmt.Printf("M3U 订阅: http://%s/%s/playlist.m3u\n", hostPort, tok)
-			for _, ep := range store.Endpoints() {
+			for _, ep := range store.UserEndpoints(u) {
 				fmt.Printf("  %s (%s): http://%s/%s/%s/index.m3u8\n", ep.Channel.Name, ep.Profile, hostPort, tok, ep.OutID)
 			}
 			fmt.Println()
@@ -274,7 +267,7 @@ func cmdToken(args []string) {
 		fmt.Printf("已创建用户 %s（热重载生效，不断现有连接）\n", user)
 		fmt.Printf("M3U 订阅: http://%s/%s/playlist.m3u\n", hostPort, tok)
 		if store, err := config.NewStore(channelsPath, tokensDir); err == nil {
-			for _, ep := range store.Endpoints() {
+			for _, ep := range store.UserEndpoints(user) {
 				fmt.Printf("  %s (%s): http://%s/%s/%s/index.m3u8\n", ep.Channel.Name, ep.Profile, hostPort, tok, ep.OutID)
 			}
 		}
@@ -294,6 +287,7 @@ func cmdToken(args []string) {
 			fmt.Fprintf(os.Stderr, "删除失败: %v\n", err)
 			os.Exit(1)
 		}
+		_ = os.Remove(filepath.Join(tokensDir,user+".profiles"))
 		triggerReload(*admin)
 		fmt.Printf("已吊销用户 %s 的 token（立刻失效，其他用户不受影响）\n", user)
 
@@ -354,7 +348,7 @@ func cmdToken(args []string) {
 			log.Fatal(err)
 		}
 		fmt.Println("#EXTM3U")
-		for _, ep := range store.Endpoints() {
+		for _, ep := range store.UserEndpoints(user) {
 			fmt.Printf("#EXTINF:-1 group-title=\"%s\",%s (%s)\n", ep.Channel.Group, ep.Channel.Name, ep.Profile)
 			fmt.Printf("http://%s/%s/%s/index.m3u8\n", hostPort, tok, ep.OutID)
 		}
@@ -390,15 +384,17 @@ func cmdStats(args []string) {
 		Channels    int            `json:"channels"`
 		Endpoints   int            `json:"endpoints"`
 		Tokens      int            `json:"tokens"`
-		LoadingMode string         `json:"loading_mode"`
+		Playback map[string]int64 `json:"playback"`
 	}
 	if err := json.Unmarshal(body, &data); err != nil {
 		fmt.Println(string(body))
 		return
 	}
 
-	fmt.Printf("运行时长: %s | 源频道: %d | 输出流: %d | Token 用户: %d | Loading: %s\n",
-		formatDuration(data.Stats.UptimeSeconds), data.Channels, data.Endpoints, data.Tokens, data.LoadingMode)
+	fmt.Printf("运行时长: %s | 源频道: %d | 输出流: %d | Token 用户: %d\n",
+		formatDuration(data.Stats.UptimeSeconds), data.Channels, data.Endpoints, data.Tokens)
+	fmt.Printf("回源重试 %d | 过期兜底 %d | 回源失败 %d | 并发限制 %d | 预取成功 %d\n",
+		data.Playback["retries"],data.Playback["stale"],data.Playback["errors"],data.Playback["limited"],data.Playback["prefetched"])
 	fmt.Printf("累计流量: 回源 ↓ %s | 分发 ↑ %s\n",
 		formatBytes(data.Stats.TotalBytesIn), formatBytes(data.Stats.TotalBytesOut))
 	fmt.Printf("内存缓存: %.2f / %.0f MB (%d 项) | 命中率: %.1f%% (HIT %d / MISS %d)\n",

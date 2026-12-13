@@ -51,6 +51,8 @@ type Store struct {
 	users     map[string]string          // username -> token
 
 	lastSig string
+	reloadMu sync.Mutex
+	custom map[string][]*StreamEndpoint
 }
 
 func NewStore(channelsPath, tokensDir string) (*Store, error) {
@@ -120,6 +122,9 @@ func GenerateToken() (string, error) {
 
 // Reload reads channels.conf and tokens/*.txt atomically.
 func (s *Store) Reload() error {
+	s.reloadMu.Lock()
+	defer s.reloadMu.Unlock()
+	sig := s.computeSig()
 	channels, endpoints, epOrder, err := parseChannelsFile(s.channelsPath)
 	if err != nil {
 		return err
@@ -129,13 +134,39 @@ func (s *Store) Reload() error {
 		return err
 	}
 
+	custom := make(map[string][]*StreamEndpoint)
+	for user := range users {
+		data, err := os.ReadFile(filepath.Join(s.tokensDir, user+".profiles"))
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		seen := make(map[string]bool)
+		for _, p := range strings.Split(strings.TrimSpace(string(data)), ",") {
+			suffix, ok := map[string]string{"480p":"-sd", "720p":"", "1080p":"-fhd"}[p]
+			if !ok || seen[p] {
+				return fmt.Errorf("invalid profile for %s: %q", user, p)
+			}
+			seen[p] = true
+			for _, ch := range channels {
+				id := ch.ID + suffix
+				if ep := endpoints[id]; ep != nil && (ep.Channel != ch || ep.Profile != p) {
+					return fmt.Errorf("duplicate output ID %s", id)
+				}
+				custom[user] = append(custom[user], &StreamEndpoint{OutID:id, Profile:p, Channel:ch})
+			}
+		}
+	}
 	s.mu.Lock()
+	s.custom = custom
 	s.channels = channels
 	s.endpoints = endpoints
 	s.epOrder = epOrder
 	s.tokens = tokens
 	s.users = users
-	s.lastSig = s.computeSig()
+	s.lastSig = sig
 	s.mu.Unlock()
 	return nil
 }
@@ -175,7 +206,7 @@ func (s *Store) computeSig() string {
 	if entries, err := os.ReadDir(s.tokensDir); err == nil {
 		names := make([]string, 0, len(entries))
 		for _, e := range entries {
-			if !e.IsDir() && strings.HasSuffix(e.Name(), ".txt") {
+			if !e.IsDir() && (strings.HasSuffix(e.Name(), ".txt") || strings.HasSuffix(e.Name(), ".profiles")) {
 				names = append(names, e.Name())
 			}
 		}
@@ -194,6 +225,35 @@ func (s *Store) LookupToken(tok string) (string, bool) {
 	defer s.mu.RUnlock()
 	u, ok := s.tokens[tok]
 	return u, ok
+}
+
+// UserEndpoints returns an immutable snapshot. Overrides replace channel defaults.
+func (s *Store) UserEndpoints(user string) []*StreamEndpoint {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if eps, ok := s.custom[user]; ok {
+		return eps
+	}
+	out := make([]*StreamEndpoint, 0, len(s.epOrder))
+	for _, id := range s.epOrder {
+		out = append(out, s.endpoints[id])
+	}
+	return out
+}
+
+func (s *Store) UserEndpoint(user, id string) (*StreamEndpoint, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if eps, ok := s.custom[user]; ok {
+		for _, ep := range eps {
+			if ep.OutID == id {
+				return ep, true
+			}
+		}
+		return nil, false
+	}
+	ep, ok := s.endpoints[id]
+	return ep, ok
 }
 
 func (s *Store) LookupEndpoint(outID string) (*StreamEndpoint, bool) {
@@ -309,7 +369,7 @@ func parseChannelsFile(path string) ([]*Channel, map[string]*StreamEndpoint, []s
 		for _, p := range strings.Split(profStr, ",") {
 			p = strings.ToLower(strings.TrimSpace(p))
 			switch p {
-			case "720p", "1080p", "auto":
+			case "480p", "720p", "1080p", "auto":
 				profiles = append(profiles, p)
 			}
 		}
@@ -340,6 +400,8 @@ func parseChannelsFile(path string) ([]*Channel, map[string]*StreamEndpoint, []s
 		for _, prof := range profiles {
 			var outID string
 			switch prof {
+			case "480p":
+				outID = cid + "-sd"
 			case "720p":
 				outID = cid
 			case "1080p":

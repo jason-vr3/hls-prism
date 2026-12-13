@@ -11,7 +11,7 @@ import (
 var (
 	reURI        = regexp.MustCompile(`URI="([^"]+)"`)
 	reResolution = regexp.MustCompile(`RESOLUTION=(\d+)x(\d+)`)
-	reBandwidth  = regexp.MustCompile(`BANDWIDTH=(\d+)`)
+	reBandwidth  = regexp.MustCompile(`[:,]BANDWIDTH=(\d+)`)
 	reAudioGroup = regexp.MustCompile(`AUDIO="([^"]+)"`)
 	reSubGroup   = regexp.MustCompile(`SUBTITLES="([^"]+)"`)
 	reGroupID    = regexp.MustCompile(`GROUP-ID="([^"]+)"`)
@@ -33,7 +33,7 @@ type variant struct {
 }
 
 // ProcessPlaylist parses an RFC 8216 HLS playlist (master or media):
-//   - If it is a Master Playlist and profile is "720p" or "1080p", filters
+//   - If it is a Master Playlist and profile is "480p", "720p" or "1080p", filters
 //     #EXT-X-STREAM-INF to keep only the matching quality variant plus its
 //     referenced #EXT-X-MEDIA audio/subtitle tracks.
 //   - If profile is "auto" or it is a Media Playlist, preserves all entries.
@@ -103,7 +103,9 @@ func ProcessPlaylist(body string, playlistURL *url.URL, profile string, rewrite 
 		} else if strings.HasPrefix(line, "#EXT-X-MEDIA:") {
 			mediaLines = append(mediaLines, line)
 		} else if strings.HasPrefix(line, "#") {
-			headers = append(headers, line)
+			if !strings.HasPrefix(line, "#EXT-X-I-FRAME-STREAM-INF:") {
+				headers = append(headers, line)
+			}
 		}
 	}
 
@@ -112,6 +114,9 @@ func ProcessPlaylist(body string, playlistURL *url.URL, profile string, rewrite 
 	}
 
 	selected := selectVariant(variants, profile)
+	if selected.uriLine == "" {
+		return ""
+	}
 
 	var out []string
 	for _, h := range headers {
@@ -129,10 +134,10 @@ func ProcessPlaylist(body string, playlistURL *url.URL, profile string, rewrite 
 		if m := reGroupID.FindStringSubmatch(ml); len(m) == 2 {
 			gid = m[1]
 		}
-		if mt == "AUDIO" && selected.audioGroup != "" && gid != "" && gid != selected.audioGroup {
+		if mt == "AUDIO" && gid != "" && gid != selected.audioGroup {
 			keep = false
 		}
-		if mt == "SUBTITLES" && selected.subGroup != "" && gid != "" && gid != selected.subGroup {
+		if mt == "SUBTITLES" && gid != "" && gid != selected.subGroup {
 			keep = false
 		}
 		if keep {
@@ -156,26 +161,17 @@ func selectVariant(variants []variant, profile string) variant {
 		return sorted[i].bandwidth < sorted[j].bandwidth
 	})
 
-	switch profile {
-	case "1080p":
-		// Highest available resolution/bandwidth
-		return sorted[len(sorted)-1]
-	case "720p":
-		// Prefer highest variant with height <= 720 (e.g. 720p over 480p/360p)
-		bestIdx := -1
-		for i, v := range sorted {
-			if v.height > 0 && v.height <= 720 {
-				bestIdx = i
-			}
+	limit := map[string]int{"480p": 480, "720p": 720, "1080p": 1080}[profile]
+	for i := len(sorted)-1; i >= 0; i-- {
+		if sorted[i].height == limit {
+			return sorted[i]
 		}
-		if bestIdx >= 0 {
-			return sorted[bestIdx]
-		}
-		// Fallback if no RESOLUTION tag or all > 720: lowest bandwidth/height
-		return sorted[0]
-	default:
-		return sorted[len(sorted)-1]
 	}
+	// Without resolution metadata, use the lowest advertised bandwidth.
+	if sorted[len(sorted)-1].height == 0 {
+		return sorted[0]
+	}
+	return variant{}
 }
 
 func rewriteAllLines(rawLines []string, playlistURL *url.URL, rewrite URIRewriter) string {
@@ -205,4 +201,16 @@ func rewriteAttrURI(line string, playlistURL *url.URL, rewrite URIRewriter) stri
 		}
 		return `URI="` + rewrite(sub[1], playlistURL) + `"`
 	})
+}
+
+func Resolutions(body string) map[string]bool {
+	out := make(map[string]bool)
+	for _, line := range strings.Split(body,"\n") {
+		if strings.HasPrefix(strings.TrimSpace(line),"#EXT-X-STREAM-INF:") {
+			if m := reResolution.FindStringSubmatch(line); len(m)==3 {
+				out[m[2]+"p"] = true
+			}
+		}
+	}
+	return out
 }

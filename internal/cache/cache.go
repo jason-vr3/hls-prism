@@ -14,6 +14,7 @@ type Item struct {
 	StatusCode  int
 	FinalURL    string
 	ExpiresAt   time.Time
+	StaleUntil  time.Time
 }
 
 type entry struct {
@@ -67,7 +68,9 @@ func (c *MicroCache) Get(key string) (*Item, bool) {
 			c.hits.Add(1)
 			return ent.item, true
 		}
-		c.removeElement(el)
+		if !time.Now().Before(ent.item.StaleUntil) {
+			c.removeElement(el)
+		}
 	}
 	return nil, false
 }
@@ -77,7 +80,10 @@ func (c *MicroCache) GetStale(key string) (*Item, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if el, ok := c.items[key]; ok {
-		return el.Value.(*entry).item, true
+		item := el.Value.(*entry).item
+		if time.Now().Before(item.StaleUntil) {
+			return item, true
+		}
 	}
 	return nil, false
 }
@@ -134,6 +140,10 @@ func (c *MicroCache) Do(key string, loader func() (*Item, error)) (*Item, bool, 
 		}
 		return fl.item, false, fl.err
 	}
+	if item, ok := c.Get(key); ok {
+		c.flightMu.Unlock()
+		return item, true, nil
+	}
 	fl := &flight{done: make(chan struct{})}
 	c.flights[key] = fl
 	c.flightMu.Unlock()
@@ -169,7 +179,7 @@ func (c *MicroCache) StartJanitor(interval time.Duration, stop <-chan struct{}) 
 				for el := c.ll.Back(); el != nil; {
 					prev := el.Prev()
 					ent := el.Value.(*entry)
-					if now.After(ent.item.ExpiresAt) {
+					if now.After(ent.item.ExpiresAt) && now.After(ent.item.StaleUntil) {
 						c.removeElement(el)
 					}
 					el = prev

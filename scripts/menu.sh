@@ -8,6 +8,113 @@ SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." 2>/dev/null && pwd || echo "$SCRIPT_DIR")"
 CONTAINER="${PRISM_CONTAINER:-hls-prism}"
 
+# Reject shared paths, linked directories and nested filesystems before stopping anything.
+verify_tree() {
+  local dir=$1
+  [[ -d $dir && ! -L $dir && $dir == /* && $dir != / && $dir != /root &&
+     $(cd "$dir" && pwd -P) == "$dir" && $dir != *[[:cntrl:]]* ]] || return 1
+  [[ -r /proc/self/mountinfo ]] || return 1
+  awk -v dir="$dir" '{
+    gsub(/\\040/, " ", $5)
+    if ($5 == dir || index($5,dir "/")==1) exit 1
+  }' /proc/self/mountinfo
+}
+
+is_checkout() {
+  [[ -f $1/scripts/menu.sh && ! -L $1/scripts && ! -L $1/scripts/menu.sh &&
+     -f $1/go.mod && ! -L $1/go.mod ]] &&
+    grep -qx 'module github.com/jason-vr3/hls-prism' "$1/go.mod"
+}
+
+plan_purge() {
+  local dir other mounts source
+  trees=("$base")
+  if [[ $BACKEND == baremetal && $base == /opt/hls-prism ]]; then
+    [[ -d $base/config && ( -f $base/prism.env || -f $base/config/channels.example.conf ) ]] ||
+      { echo "无法确认旧安装目录"; return 1; }
+    if is_checkout /root/hls-prism; then
+      [[ ! -e /root/hls-prism/.env && ! -e /root/hls-prism/prism.env ]] ||
+        { echo "源码目录另有实例配置，请先核实"; return 1; }
+      trees+=(/root/hls-prism)
+    fi
+  else
+    is_checkout "$base" || { echo "缺少项目标识，停止清理"; return 1; }
+  fi
+  if [[ $BACKEND == docker ]]; then
+    [[ -f $base/docker-compose.yml && ! -e $base/prism.env ]] || return 1
+    [[ $(prism_compose config --services) == hls-prism ]] ||
+      { echo "Compose 项目包含其他服务，停止清理"; return 1; }
+  fi
+  for dir in "${trees[@]}"; do
+    verify_tree "$dir" || { echo "路径或挂载检查失败：$dir"; return 1; }
+    if [[ -L $dir/config || -L $dir/config/tokens || -L $dir/.git ]]; then
+      echo "发现外部配置链接，请核实：$dir"; return 1
+    fi
+  done
+  if [[ -S /var/run/docker.sock || $BACKEND == docker ]]; then
+    local containers
+    containers=$(docker ps -aq --no-trunc) || return 1
+    for other in $containers; do
+      [[ $other == "${container_id:-}" ]] && continue
+      mounts=$(docker inspect -f '{{range .Mounts}}{{println .Source}}{{end}}' "$other") || return 1
+      while IFS= read -r source; do
+        [[ -n $source ]] || continue
+        for dir in "${trees[@]}"; do
+          if [[ $source == "$dir" || $source == "$dir/"* || $dir == "$source/"* ]]; then
+            echo "其他容器正在使用 $dir，停止清理"; return 1
+          fi
+        done
+      done <<< "$mounts"
+    done
+  fi
+  echo "将永久删除下列目录及全部内容，包括 .git、源码、用户、配置、备份和自行放入的文件："
+  for dir in "${trees[@]}"; do
+    printf '  %s\n' "$dir"
+    ls -A "$dir"
+  done
+}
+
+remove_trees() {
+  local dir
+  cd / || return 1
+  for dir in "${trees[@]}"; do
+    verify_tree "$dir" || return 1
+    rm -rf -- "$dir" || return 1
+    [[ ! -e $dir && ! -L $dir ]] || return 1
+    echo "已删除 $dir"
+  done
+}
+
+# Old menus can leave a checkout after they remove the service and shortcut.
+if [[ ${1:-} == --purge-leftovers ]]; then
+  set -eo pipefail
+  [[ $EUID == 0 ]] || { echo "请以 root 执行"; exit 1; }
+  BACKEND=${PRISM_BACKEND:-baremetal}
+  if [[ $BACKEND == docker ]]; then
+    base=$(cd "${PRISM_PROJECT_DIR:-$PWD}" && pwd -P)
+    DOCKER_DIR=$base
+    if docker compose version >/dev/null 2>&1; then compose_cmd=(docker compose); else compose_cmd=(docker-compose); fi
+    prism_compose() { (cd "$base" && "${compose_cmd[@]}" "$@"); }
+    remaining=$(prism_compose ps -a -q hls-prism)
+    [[ -z $remaining ]] || { echo "容器尚在，请使用 --uninstall"; exit 1; }
+  elif [[ $BACKEND == baremetal ]]; then
+    [[ ! -e /etc/systemd/system/hls-prism.service && ! -e /etc/init.d/hls-prism &&
+       ! -e /usr/local/bin/hls-prism ]] || { echo "请先使用 --uninstall 卸载"; exit 1; }
+    base=/root/hls-prism
+    if [[ -d /opt/hls-prism/config ]]; then base=/opt/hls-prism; fi
+  else
+    exit 1
+  fi
+  if [[ ! -e $base ]]; then echo "没有检测到残留目录"; exit 0; fi
+  if [[ $BACKEND == baremetal && -e $base/.env ]]; then echo "检测到 Docker 配置，请指定正确部署方式"; exit 1; fi
+  plan_purge
+  read -rp "输入 DELETE ALL 永久清除上述目录: " answer
+  [[ $answer == 'DELETE ALL' ]] || exit 0
+  if [[ $BACKEND == docker ]]; then prism_compose down; fi
+  remove_trees
+  exit 0
+fi
+
 # Compose follows its project; native upgrades follow the registered service.
 project=$(cd "${PRISM_PROJECT_DIR:-$ROOT_DIR}" && pwd -P) || exit 1
 BACKEND=${PRISM_BACKEND:-}
@@ -746,30 +853,11 @@ install_shortcut() {
   ok "管理命令：hls-menu"
 }
 
-# Only the active deployment's managed data may be purged.
-plan_purge() {
-  [[ $base == /* && $base != / && $base != /root && $CONFIG_DIR == "$base/config" &&
-     $(cd "$CONFIG_DIR" && pwd -P) == "$CONFIG_DIR" && ! -L $TOKEN_DIR ]] ||
-    { fail "非标准目录或符号链接，请手动核实挂载"; return 1; }
-  if [[ $BACKEND == docker ]]; then
-    [[ -f $base/scripts/menu.sh && -f $base/docker-compose.yml ]] || return 1
-  fi
-  shopt -s nullglob
-  data_files=("$ENV_FILE" "$ENV_FILE.bak" "$CHANNELS_CONF" "$CHANNELS_CONF.bak"
-              "$CONFIG_DIR"/channels-*.m3u "$TOKEN_DIR"/*.txt "$TOKEN_DIR"/*.profiles
-              "$TOKEN_DIR"/.profiles-* "$base"/prism-port.??????.bak)
-  backups=()
-  for folder in "$base"/.prism-backup.?????? "$base"/.prism-snapshot.??????; do
-    [[ -d $folder && ! -L $folder && -d $folder/config && ! -L $folder/config ]] || continue
-    backups+=("$folder")
-  done
-  echo "清除后原订阅将失效。以下为配置、频道、用户及备份范围："
-  printf '  %s\n' "${data_files[@]}" "${backups[@]}"
-}
-
 uninstall_menu() {
   local choice
-  echo "1 卸载并保留配置及用户    2 卸载并清除配置、用户和项目备份    0 返回"
+  echo "  1) 卸载服务，保留项目、配置和用户"
+  echo "  2) 彻底卸载，删除整个项目目录及用户数据"
+  echo "  0) 返回"
   read -rp "请选择: " choice || return
   case $choice in
     1) maintenance_menu remove ;;
@@ -811,6 +899,7 @@ maintain_prism() (
     cid=$(prism_compose ps -a -q hls-prism)
     [[ -n $cid && $(docker inspect -f '{{.Id}}' "$cid") == "$(docker inspect -f '{{.Id}}' "$CONTAINER")" ]] ||
       { fail "请从原 Compose 项目目录操作对应容器"; exit 1; }
+    container_id=$(docker inspect -f '{{.Id}}' "$cid")
     mount=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/config"}}{{.Source}}{{end}}{{end}}' "$cid")
     [[ $mount == "$(cd "$CONFIG_DIR" && pwd -P)" ]] || { fail "配置挂载路径不匹配"; exit 1; }
   else
@@ -832,7 +921,7 @@ maintain_prism() (
       fail "未找到匹配的服务文件"; exit 1
     fi
   fi
-  echo "目标 $BACKEND  $base  保留 $CONFIG_DIR 和 $ENV_FILE"
+  echo "当前实例 $BACKEND  $base"
   repo=""
   if [[ -e $base/.git && -f $base/scripts/menu.sh ]]; then
     repo=$base
@@ -847,7 +936,7 @@ maintain_prism() (
   fi
   if [[ $action == purge ]]; then
     plan_purge
-    warn "将卸载 $BACKEND 服务。保留源代码、外部备份和共享镜像。"
+    warn "同时移除服务和快捷命令。目录外备份和 Docker 镜像另行管理。"
     read -rp "输入 DELETE ALL 永久清除上述数据: " answer
     [[ $answer == 'DELETE ALL' ]] || exit 2
   elif [[ $action == remove ]]; then
@@ -873,7 +962,11 @@ maintain_prism() (
   trap 'rmdir "$lock"' EXIT
   if [[ $action == remove || $action == purge ]]; then
     if [[ $BACKEND == docker ]]; then
-      prism_compose rm -sf hls-prism
+      if [[ $action == purge ]]; then
+        prism_compose down
+      else
+        prism_compose rm -sf hls-prism
+      fi
     else
       if [[ $manager == systemd ]]; then
         systemctl disable --now hls-prism.service
@@ -894,9 +987,9 @@ maintain_prism() (
       if [[ -L $link && $(readlink "$link") == "$menu" ]]; then rm -f "$link"; fi
     done
     if [[ $action == purge ]]; then
-      rm -f -- "${data_files[@]}"
-      for folder in "${backups[@]}"; do rm -rf -- "$folder"; done
-      ok "卸载完成，已清除所列配置和用户数据"
+      trap - EXIT
+      remove_trees || { fail "目录未全部删除，请检查权限或挂载"; exit 1; }
+      ok "已彻底卸载，重新安装前请执行 cd /root"
     else
       ok "卸载完成，配置已保留"
     fi
@@ -1062,14 +1155,16 @@ main_menu() {
     T=$(main_token)
 
     clear
-    echo -e "${C_BOLD}HLS-Prism 2.3.0 · hls-menu${C_RESET}  $st_txt  $BACKEND  $hp"
+    echo -e "${C_BOLD}HLS-Prism 2.3.1 · hls-menu${C_RESET}  $st_txt  $BACKEND  $hp"
     echo "配置目录 $CONFIG_DIR"
     printf "%s  缓存 %s MB\n" "$cpu_line" "$CACHE_MB"
     printf "网卡 ↓ %s Mbps  ↑ %s Mbps\n" "$rx_mbps" "$tx_mbps"
-    echo "1 状态监控   2 频道管理   3 用户管理   4 服务设置"
-    echo "5 清晰度     6 升级软件   7 卸载软件   8 备份恢复"
+    printf '\n  %s\n' '──────────────────────────────'
+    printf '  %s\n' '1) 状态监控' '2) 频道管理' '3) 用户管理' '4) 服务设置' \
+      '5) 清晰度与订阅' '6) 升级软件' '7) 卸载软件' '8) 备份与恢复' '0) 退出'
+    echo "  ──────────────────────────────"
     if [[ -n $T ]]; then printf 'main  http://%s/%s/playlist.m3u\n' "$hp" "$T"; fi
-    echo "按数字选择 · 0 退出 · 每 2 秒刷新"
+    echo "按数字选择 · 每 2 秒刷新"
 
     opt=""
     if read -t 2 -n 1 -s opt 2>/dev/null; then

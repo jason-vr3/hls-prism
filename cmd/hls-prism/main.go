@@ -24,7 +24,7 @@ import (
 	"github.com/jason-vr3/hls-prism/internal/stats"
 )
 
-var version = "v2.3.0"
+var version = "v2.3.1"
 
 func envOr(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {

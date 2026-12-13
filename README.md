@@ -56,16 +56,32 @@ sh scripts/install.sh
 
 ### 旧版完整卸载
 
-旧版用户可以直接使用下方临时菜单，**无需先升级或重新安装**。裸机选择 `backend=baremetal`，Docker 和 OpenWrt Compose 进入原项目目录后选择 `backend=docker`。执行命令后按 7，选择以下一种方式：
+旧版仍在运行时，可使用下方临时菜单，按 7 进入卸载。裸机选择 `backend=baremetal`，Docker 和 OpenWrt Compose 进入原项目目录后选择 `backend=docker`。
 
 | 选择 | 确认词 | 结果 |
 |---|---|---|
 | 1 保留配置 | `DELETE` | 移除裸机服务、程序和快捷方式，或移除 Compose 服务容器。保留频道、环境文件、Token 和备份。 |
-| 2 清除数据 | `DELETE ALL` | 预览清单后卸载，并删除当前实例的频道、用户、清晰度、生成的 M3U、环境文件和检测到的项目内备份。旧订阅立即失效。 |
+| 2 彻底卸载 | `DELETE ALL` | 删除整个专用项目目录，包括 Git 仓库、配置、用户、备份及自行放入的其他文件。旧订阅立即失效。 |
 
-如需保留可恢复的副本，请先把备份复制到项目外。清除操作只针对当前实例，保留源码仓库、Docker 镜像和外部备份，避免删除同盘其他数据。旧版独立服务以 /opt/hls-prism 为准，另一个源码目录中的手工副本需单独核对。LuCI 或 docker run 创建的容器请先用 `docker inspect -f '{{range .Mounts}}{{println .Source .Destination}}{{end}}' hls-prism` 查看挂载，移除容器后仅清理已确认专属于该实例的 /app/config 绑定目录或卷。不要清空外接盘、Docker 根目录或共享卷。
+请先复制需要保留的文件到目录外。核对预览中的绝对路径，再输入确认词。裸机清理 /root/hls-prism；旧版分离安装会同时检查 /opt/hls-prism 和 /root/hls-prism。单服务 Docker Compose 会执行 down，删除项目目录。遇到其他服务、共享配置或嵌套挂载请先检查部署。外部备份、镜像缓存、独立卷和 LuCI 或 docker run 创建的容器需单独管理。
 
-重新安装时可复用干净的项目目录，先 `git pull --ff-only origin main`，再按上方相应的安装步骤启动。清除配置后重新填写频道，使用新订阅。保留配置时请跳过覆盖 .env 和 channels.conf 的复制步骤。
+### 旧版已卸载但目录还在
+
+以 root 执行下方命令。裸机可直接运行，Docker 和 OpenWrt Compose 先进入原项目目录，把第一行改为 `backend=docker`。仅在原服务或容器已移除时使用。提示后输入 `DELETE ALL`，退出后先执行 `cd /root` 再重装。
+
+```sh
+backend=baremetal
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  url=https://github.com/jason-vr3/hls-prism/releases/download/v2.3.1
+  curl -fsSL "$url/menu.sh" -o "$work/menu.sh"
+  curl -fsSL "$url/checksums.txt" -o "$work/checksums.txt"
+  (cd "$work" && grep '  menu.sh$' checksums.txt | sha256sum -c -)
+  PRISM_BACKEND="$backend" PRISM_PROJECT_DIR="$PWD" bash "$work/menu.sh" --purge-leftovers
+)
+```
 
 ### 旧版首次升级
 

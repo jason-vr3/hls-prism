@@ -29,14 +29,14 @@ cat > "$project/hls-prism" <<'EOF'
 #!/bin/sh
 case $1 in
   import) exec "$FIXTURE/importer" "$@" ;;
-  version) echo "hls-prism v2.3.0" ;;
+  version) echo "hls-prism v2.3.1" ;;
   stats) echo '{"channels":1}' ;;
 esac
 EOF
 chmod +x "$work/bin/"* "$project/hls-prism" "$project/scripts/menu.sh"
 cp "$project/scripts/menu.sh" "$work/release/"
 cp "$project/hls-prism" "$work/release/hls-prism-linux-amd64"
-echo v2.3.0 > "$work/release/version.txt"
+echo v2.3.1 > "$work/release/version.txt"
 (cd "$work/release" && sha256sum menu.sh hls-prism-* version.txt > checksums.txt)
 git init -q -b main "$project"
 git -C "$project" add scripts go.mod
@@ -45,7 +45,7 @@ git clone -q "$project" "$work/upstream"
 echo updated > "$work/upstream/updated"
 git -C "$work/upstream" add updated
 git -C "$work/upstream" -c user.name=test -c user.email=test@example.org commit -qm release
-git -C "$work/upstream" tag v2.3.0
+git -C "$work/upstream" tag v2.3.1
 for invalid in 'hls-menu # menu' 0 65536 19090; do
   if RELAY_PORT="$invalid" sh "$project/scripts/install.sh" </dev/null; then exit 1; fi
   test ! -e "$project/prism.env"
@@ -99,13 +99,50 @@ test ! -L "$work/bin/hls-prism-menu"
 test -L "$work/bin/hls-menu"
 printf '2\nNO\n' | "$work/bin/hls-menu" --uninstall || true
 test -f "$work/legacy/config/tokens/main.txt"
+cp "$project/scripts/menu.sh" "$work/cleanup.sh"
+touch "$work/unrelated"
 printf '2\nDELETE ALL\n' | "$work/bin/hls-menu" --uninstall
+test ! -e "$work/legacy"
+test ! -e "$project"
+test -f "$work/unrelated"
 test ! -e "$work/legacy/config/tokens/main.txt"
 test ! -e "$work/legacy/prism.env"
 test ! -L "$work/bin/hls-menu"
+# Recover a v2.3.0 checkout after the old uninstall removed its unit.
+mkdir -p "$project/scripts" "$project/config"
+cp go.mod "$project/"
+cp "$work/cleanup.sh" "$project/scripts/menu.sh"
+ln -s "$work" "$project/config/tokens"
+if printf 'DELETE ALL\n' | bash "$work/cleanup.sh" --purge-leftovers; then exit 1; fi
+test -f "$work/unrelated"
+rm "$project/config/tokens"
+printf 'DELETE ALL\n' | bash "$work/cleanup.sh" --purge-leftovers
+test ! -e "$project"
+mkdir -p "$project/scripts"
+cp go.mod "$project/"
+cp "$work/cleanup.sh" "$project/scripts/menu.sh"
 printf '0' | PRISM_BACKEND=docker bash "$project/scripts/menu.sh" > "$work/log" 2>&1 && exit 1
 touch "$project/docker-compose.yml" "$project/.env"
 mkdir -p "$project/config/tokens"
 printf '0' | bash "$project/scripts/menu.sh" > "$work/log"
 grep -Fq "$project/config" "$work/log"
+for item in {1..8}; do grep -q "^  $item)" "$work/log"; done
+cat > "$work/bin/docker" <<'EOF'
+#!/bin/bash
+case "$*" in
+  'compose version') exit 0 ;;
+  'compose config --services') echo hls-prism ;;
+  'compose ps -a -q hls-prism') echo id ;;
+  'inspect -f {{.Id}} '*) echo id ;;
+  'inspect -f {{range .Mounts}}'*) echo "$FIXTURE/project/config" ;;
+  'ps -aq --no-trunc') echo id ;;
+  'compose down') touch "$FIXTURE/down" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$work/bin/docker"
+printf '2\nDELETE ALL\n' | PRISM_BACKEND=docker bash "$project/scripts/menu.sh" --uninstall
+test -e "$work/down"
+test ! -e "$project"
+test -f "$work/unrelated"
 echo "Installation layout checks passed"

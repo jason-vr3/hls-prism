@@ -150,7 +150,7 @@ func (c *MicroCache) Do(key string, loader func() (*Item, error)) (*Item, bool, 
 
 	c.misses.Add(1)
 	item, err := loader()
-	if err == nil && item != nil {
+	if err == nil && item != nil && time.Now().Before(item.ExpiresAt) {
 		c.Set(key, item)
 	}
 	fl.item = item
@@ -192,12 +192,12 @@ func (c *MicroCache) StartJanitor(interval time.Duration, stop <-chan struct{}) 
 
 // Snapshot returns current cache telemetry.
 type Snapshot struct {
-	Entries  int     `json:"entries"`
-	UsedMB   float64 `json:"used_mb"`
-	MaxMB    float64 `json:"max_mb"`
-	Hits     int64   `json:"hits"`
-	Misses   int64   `json:"misses"`
-	HitRate  float64 `json:"hit_rate"`
+	Entries int     `json:"entries"`
+	UsedMB  float64 `json:"used_mb"`
+	MaxMB   float64 `json:"max_mb"`
+	Hits    int64   `json:"hits"`
+	Misses  int64   `json:"misses"`
+	HitRate float64 `json:"hit_rate"`
 }
 
 func (c *MicroCache) Stats() Snapshot {

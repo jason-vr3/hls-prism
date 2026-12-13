@@ -1,15 +1,13 @@
 package server
 
 import (
-	"crypto/sha256"
 	"bytes"
 	"container/list"
 	"context"
-	"errors"
-	"strconv"
-	"sync/atomic"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -17,8 +15,10 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jason-vr3/hls-prism/internal/cache"
@@ -28,12 +28,12 @@ import (
 )
 
 const (
-	masterTTL         = 20 * time.Second
-	mediaTTL          = 2 * time.Second
-	segmentTTL        = 30 * time.Second
-	keyTTL            = 60 * time.Second
-	maxBodyBytes      = 16 * 1024 * 1024 // 16 MB safety cap per upstream object
-	maxExtMap         = 4096
+	masterTTL    = 20 * time.Second
+	mediaTTL     = 2 * time.Second
+	segmentTTL   = 30 * time.Second
+	keyTTL       = 60 * time.Second
+	maxBodyBytes = 16 * 1024 * 1024 // 16 MB safety cap per upstream object
+	maxExtMap    = 4096
 )
 
 type Options struct {
@@ -42,34 +42,34 @@ type Options struct {
 	PublicHost       string
 	PublicPort       string
 	MaxConnsPerToken int
-	Smooth bool
+	Smooth           bool
 	UserAgent        string
 }
 
 type extEntry struct {
 	rawURL    string
 	channelID string
-	node *list.Element
+	node      *list.Element
 }
 
 type Server struct {
-	opts    Options
-	store   *config.Store
-	cache   *cache.MicroCache
-	stats   *stats.Tracker
-	client  *http.Client
-	logf    func(string, ...any)
+	opts   Options
+	store  *config.Store
+	cache  *cache.MicroCache
+	stats  *stats.Tracker
+	client *http.Client
+	logf   func(string, ...any)
 
-	extMu   sync.RWMutex
-	extMap  map[string]extEntry
+	extMu  sync.RWMutex
+	extMap map[string]extEntry
 
-	recent list.List
+	recent   list.List
 	prefetch chan struct{}
-	retries atomic.Int64
-	stales atomic.Int64
+	retries  atomic.Int64
+	stales   atomic.Int64
 	failures atomic.Int64
-	limited atomic.Int64
-	warmed atomic.Int64
+	limited  atomic.Int64
+	warmed   atomic.Int64
 }
 
 func New(opts Options, store *config.Store, mc *cache.MicroCache, tr *stats.Tracker) *Server {
@@ -90,13 +90,13 @@ func New(opts Options, store *config.Store, mc *cache.MicroCache, tr *stats.Trac
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 	return &Server{
-		opts:    opts,
-		store:   store,
-		cache:   mc,
-		stats:   tr,
-		client:  &http.Client{Transport: transport, Timeout: 20 * time.Second},
-		logf:    log.Printf,
-		extMap:  make(map[string]extEntry),
+		opts:     opts,
+		store:    store,
+		cache:    mc,
+		stats:    tr,
+		client:   &http.Client{Transport: transport, Timeout: 20 * time.Second},
+		logf:     log.Printf,
+		extMap:   make(map[string]extEntry),
 		prefetch: make(chan struct{}, 4),
 	}
 }
@@ -113,19 +113,19 @@ func (s *Server) AdminHandler() http.Handler {
 	})
 	mux.HandleFunc("/stats", func(w http.ResponseWriter, r *http.Request) {
 		payload := struct {
-			Stats       stats.Snapshot `json:"stats"`
-			Cache       cache.Snapshot `json:"cache"`
-			Channels    int            `json:"channels"`
-			Endpoints   int            `json:"endpoints"`
-			Tokens      int            `json:"tokens"`
-			Playback map[string]int64 `json:"playback"`
+			Stats     stats.Snapshot   `json:"stats"`
+			Cache     cache.Snapshot   `json:"cache"`
+			Channels  int              `json:"channels"`
+			Endpoints int              `json:"endpoints"`
+			Tokens    int              `json:"tokens"`
+			Playback  map[string]int64 `json:"playback"`
 		}{
-			Stats:       s.stats.Snapshot(),
-			Cache:       s.cache.Stats(),
-			Channels:    s.store.ChannelCount(),
-			Endpoints:   s.store.EndpointCount(),
-			Tokens:      s.store.TokenCount(),
-			Playback: map[string]int64{"retries":s.retries.Load(), "stale":s.stales.Load(), "errors":s.failures.Load(), "limited":s.limited.Load(), "prefetched":s.warmed.Load()},
+			Stats:     s.stats.Snapshot(),
+			Cache:     s.cache.Stats(),
+			Channels:  s.store.ChannelCount(),
+			Endpoints: s.store.EndpointCount(),
+			Tokens:    s.store.TokenCount(),
+			Playback:  map[string]int64{"retries": s.retries.Load(), "stale": s.stales.Load(), "errors": s.failures.Load(), "limited": s.limited.Load(), "prefetched": s.warmed.Load()},
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(payload)
@@ -175,12 +175,12 @@ func (s *Server) handlePublic(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if parts[1] == "playlist.m3u" && len(parts) == 2 {
-		if !s.stats.AcquireConn(user,s.opts.MaxConnsPerToken) {
+		if !s.stats.AcquireConn(user, s.opts.MaxConnsPerToken) {
 			s.limited.Add(1)
-			http.Error(w,"too many connections",429)
+			http.Error(w, "too many connections", 429)
 			return
 		}
-		defer s.stats.ReleaseConn(user,s.opts.MaxConnsPerToken)
+		defer s.stats.ReleaseConn(user, s.opts.MaxConnsPerToken)
 		s.serveM3U(w, r, tok, user)
 		return
 	}
@@ -210,23 +210,26 @@ func (s *Server) handlePublic(w http.ResponseWriter, r *http.Request) {
 	raw := ep.Channel.URL
 	if relPath != "index.m3u8" {
 		if !strings.HasPrefix(relPath, "_ext/") {
-			http.NotFound(w,r)
+			http.NotFound(w, r)
 			return
 		}
 		id, _, _ := strings.Cut(strings.TrimPrefix(relPath, "_ext/"), ".")
 		s.extMu.Lock()
 		ent, found := s.extMap[id]
 		if found {
-			s.recent.MoveToFront(ent.node)
+			found = ent.channelID == scope(ep)
+			if found {
+				s.recent.MoveToFront(ent.node)
+			}
 		}
 		s.extMu.Unlock()
-		if !found || ent.channelID != scope(ep) {
-			http.NotFound(w,r)
+		if !found {
+			http.NotFound(w, r)
 			return
 		}
 		raw = ent.rawURL
 	}
-	s.serveResource(w,r,tok,user,ep,clientIP,raw,relPath == "index.m3u8")
+	s.serveResource(w, r, tok, user, ep, clientIP, raw, relPath == "index.m3u8")
 }
 
 func (s *Server) serveM3U(w http.ResponseWriter, r *http.Request, tok, user string) {
@@ -248,7 +251,7 @@ func (s *Server) serveM3U(w http.ResponseWriter, r *http.Request, tok, user stri
 	var b strings.Builder
 	b.WriteString("#EXTM3U\n")
 	eps := s.store.UserEndpoints(user)
-	available := s.renditions(r.Context(),eps)
+	available := s.renditions(r.Context(), eps)
 	for _, ep := range eps {
 		if profiles, ok := available[ep.Channel.URL]; ok && ep.Profile != "auto" && !profiles[ep.Profile] {
 			continue
@@ -276,10 +279,10 @@ func (s *Server) renditions(ctx context.Context, eps []*config.StreamEndpoint) m
 	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 	type result struct {
-		raw string
+		raw       string
 		available map[string]bool
 	}
-	jobs := make(chan string,len(eps))
+	jobs := make(chan string, len(eps))
 	seen := make(map[string]bool)
 	for _, ep := range eps {
 		if !seen[ep.Channel.URL] && ep.Profile != "auto" {
@@ -288,18 +291,18 @@ func (s *Server) renditions(ctx context.Context, eps []*config.StreamEndpoint) m
 		}
 	}
 	close(jobs)
-	results := make(chan result,len(seen))
-	for i := 0; i < min(5,len(seen)); i++ {
+	results := make(chan result, len(seen))
+	for i := 0; i < min(5, len(seen)); i++ {
 		go func() {
 			for raw := range jobs {
 				if ctx.Err() != nil {
 					return
 				}
 				var available map[string]bool
-				if item,_,err := s.fetch(raw,true); err == nil {
+				if item, _, err := s.fetch(raw, true); err == nil {
 					available = hls.Resolutions(string(item.Body))
 				}
-				results <- result{raw,available}
+				results <- result{raw, available}
 			}
 		}()
 	}
@@ -435,18 +438,18 @@ func duration(data []byte) time.Duration {
 	for _, l := range strings.Split(string(data), "\n") {
 		if val, ok := strings.CutPrefix(strings.TrimSpace(l), "#EXT-X-TARGETDURATION:"); ok {
 			if n, err := strconv.Atoi(val); err == nil && n > 0 && n <= 60 {
-				return time.Duration(n)*time.Second
+				return time.Duration(n) * time.Second
 			}
 		}
 	}
-	return 4*time.Second
+	return 4 * time.Second
 }
 
 func (s *Server) serveResource(w http.ResponseWriter, r *http.Request, tok, user string, ep *config.StreamEndpoint, ip, raw string, root bool) {
-	item, hit, err := s.fetch(raw,root)
+	item, hit, err := s.fetch(raw, root)
 	if err != nil {
-		s.logf("upstream [%s]: %v",ep.OutID,err)
-		http.Error(w,"upstream unavailable",http.StatusBadGateway)
+		s.logf("upstream [%s]: %v", ep.OutID, err)
+		http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		return
 	}
 	if !playlist(item.Body) {
@@ -454,78 +457,78 @@ func (s *Server) serveResource(w http.ResponseWriter, r *http.Request, tok, user
 		if ct == "" {
 			ct = contentTypeForPath(raw)
 		}
-		w.Header().Set("Cache-Control","private, no-store")
-		w.Header().Set("Content-Type",ct)
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.Header().Set("Content-Type", ct)
 		if hit {
-			w.Header().Set("X-Prism-Cache","HIT")
+			w.Header().Set("X-Prism-Cache", "HIT")
 		} else {
-			w.Header().Set("X-Prism-Cache","MISS")
+			w.Header().Set("X-Prism-Cache", "MISS")
 		}
-		counter := &countWriter{ResponseWriter:w}
-		http.ServeContent(counter,r,"",time.Time{},bytes.NewReader(item.Body))
-		s.stats.RecordDelivery(user,ep.OutID,ip,counter.n)
+		counter := &countWriter{ResponseWriter: w}
+		http.ServeContent(counter, r, "", time.Time{}, bytes.NewReader(item.Body))
+		s.stats.RecordDelivery(user, ep.OutID, ip, counter.n)
 		return
 	}
 	base, err := url.Parse(item.FinalURL)
 	if err != nil {
-		http.Error(w,"invalid upstream URL",502)
+		http.Error(w, "invalid upstream URL", 502)
 		return
 	}
 	body := string(item.Body)
-	master := strings.Contains(body,"#EXT-X-STREAM-INF:")
+	master := strings.Contains(body, "#EXT-X-STREAM-INF:")
 	if master && ep.Profile != "auto" {
-		if available := hls.Resolutions(body); len(available)>0 && !available[ep.Profile] {
-			http.Error(w,"rendition unavailable",404)
+		if available := hls.Resolutions(body); len(available) > 0 && !available[ep.Profile] {
+			http.Error(w, "rendition unavailable", 404)
 			return
 		}
 	}
 	var segments []string
-	filtered := hls.ProcessPlaylist(body,base,ep.Profile,func(ref string, parent *url.URL) string {
+	filtered := hls.ProcessPlaylist(body, base, ep.Profile, func(ref string, parent *url.URL) string {
 		u, err := parent.Parse(ref)
 		if err != nil || (u.Scheme != "https" && u.Scheme != "http") {
 			return ref
 		}
-		return s.link(tok,ep,u)
+		return s.link(tok, ep, u)
 	})
 	if filtered == "" {
-		http.Error(w,"no compatible rendition",http.StatusNotFound)
+		http.Error(w, "no compatible rendition", http.StatusNotFound)
 		return
 	}
-	if r.Method == http.MethodGet && !strings.Contains(body,"#EXT-X-BYTERANGE:") && !strings.Contains(body,"#EXT-X-ENDLIST") {
+	if r.Method == http.MethodGet && !strings.Contains(body, "#EXT-X-BYTERANGE:") && !strings.Contains(body, "#EXT-X-ENDLIST") {
 		if master && ep.Profile != "auto" {
-			for _, l := range strings.Split(filtered,"\n") {
-				if strings.HasPrefix(l,"/") {
-					id,_,_ := strings.Cut(path.Base(l),".")
+			for _, l := range strings.Split(filtered, "\n") {
+				if strings.HasPrefix(l, "/") {
+					id, _, _ := strings.Cut(path.Base(l), ".")
 					s.extMu.RLock()
 					ent, ok := s.extMap[id]
 					s.extMu.RUnlock()
 					if ok {
-						s.warm(ent.rawURL,true)
+						s.warm(ent.rawURL, true)
 					}
 				}
 			}
 		} else if !master {
-			for _, l := range strings.Split(body,"\n") {
+			for _, l := range strings.Split(body, "\n") {
 				l = strings.TrimSpace(l)
-				if l != "" && !strings.HasPrefix(l,"#") {
-					segments = append(segments,l)
+				if l != "" && !strings.HasPrefix(l, "#") {
+					segments = append(segments, l)
 				}
 			}
 			n := 1
 			if s.opts.Smooth {
 				n = 2
 			}
-			for i := len(segments)-1; i >= 0 && n > 0; i-- {
+			for i := len(segments) - 1; i >= 0 && n > 0; i-- {
 				if u, err := base.Parse(segments[i]); err == nil && (u.Scheme == "https" || u.Scheme == "http") {
-					s.warm(u.String(),false)
+					s.warm(u.String(), false)
 				}
 				n--
 			}
 		}
 	}
-	counter := &countWriter{ResponseWriter:w}
-	s.writeResponse(counter,r,200,"application/vnd.apple.mpegurl","no-store",hit,[]byte(filtered))
-	s.stats.RecordDelivery(user,ep.OutID,ip,counter.n)
+	counter := &countWriter{ResponseWriter: w}
+	s.writeResponse(counter, r, 200, "application/vnd.apple.mpegurl", "no-store", hit, []byte(filtered))
+	s.stats.RecordDelivery(user, ep.OutID, ip, counter.n)
 }
 
 type countWriter struct {
@@ -533,10 +536,10 @@ type countWriter struct {
 	n int64
 }
 
-func (w *countWriter) Write(p []byte) (int,error) {
-	n,err := w.ResponseWriter.Write(p)
+func (w *countWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
 	w.n += int64(n)
-	return n,err
+	return n, err
 }
 
 // Never queue speculative work behind other prefetches.
@@ -544,8 +547,8 @@ func (s *Server) warm(raw string, manifest bool) {
 	select {
 	case s.prefetch <- struct{}{}:
 		go func() {
-			defer func(){ <-s.prefetch }()
-			if _,hit,err := s.fetch(raw,manifest); !hit && err == nil {
+			defer func() { <-s.prefetch }()
+			if _, hit, err := s.fetch(raw, manifest); !hit && err == nil {
 				s.warmed.Add(1)
 			}
 		}()
@@ -553,18 +556,18 @@ func (s *Server) warm(raw string, manifest bool) {
 	}
 }
 
-func (s *Server) fetch(raw string, manifest bool) (*cache.Item,bool,error) {
+func (s *Server) fetch(raw string, manifest bool) (*cache.Item, bool, error) {
 	manifest = manifest || isPlaylistPath(raw)
 	key := raw
 	if manifest {
-		key = "playlist:"+raw
+		key = "playlist:" + raw
 	}
-	return s.cache.Do(key,func() (*cache.Item,error) {
-		timeout := 12*time.Second
+	return s.cache.Do(key, func() (*cache.Item, error) {
+		timeout := 12 * time.Second
 		if manifest {
-			timeout = 5*time.Second
+			timeout = 5 * time.Second
 		}
-		ctx,cancel := context.WithTimeout(context.Background(),timeout)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		var err error
 		for attempt := 0; attempt < 2; attempt++ {
@@ -573,72 +576,72 @@ func (s *Server) fetch(raw string, manifest bool) (*cache.Item,bool,error) {
 			attemptCtx := ctx
 			if attempt == 0 {
 				var finish context.CancelFunc
-				attemptCtx,finish = context.WithTimeout(ctx, timeout*2/3)
+				attemptCtx, finish = context.WithTimeout(ctx, timeout*2/3)
 				defer finish()
 			}
-			it,transient,err = s.download(attemptCtx,raw,manifest)
+			it, transient, err = s.download(attemptCtx, raw, manifest)
 			if err == nil {
-				return it,nil
+				return it, nil
 			}
 			if !transient {
 				break
 			}
-			if stale,ok := s.cache.GetStale(key); ok {
+			if stale, ok := s.cache.GetStale(key); ok {
 				s.stales.Add(1)
-				return stale,nil
+				return stale, nil
 			}
 			if attempt == 1 || ctx.Err() != nil {
 				break
 			}
-			time.Sleep(120*time.Millisecond)
+			time.Sleep(120 * time.Millisecond)
 			s.retries.Add(1)
 		}
 		s.failures.Add(1)
-		return nil,err
+		return nil, err
 	})
 }
 
-func (s *Server) download(ctx context.Context, raw string, manifest bool) (*cache.Item,bool,error) {
-	req, err := http.NewRequestWithContext(ctx,http.MethodGet,raw,nil)
+func (s *Server) download(ctx context.Context, raw string, manifest bool) (*cache.Item, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
-		return nil,false,errors.New("invalid URL")
+		return nil, false, errors.New("invalid URL")
 	}
-	req.Header.Set("User-Agent",s.opts.UserAgent)
-	req.Header.Set("Accept","*/*")
-	resp,err := s.client.Do(req)
+	req.Header.Set("User-Agent", s.opts.UserAgent)
+	req.Header.Set("Accept", "*/*")
+	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil,true,fmt.Errorf("transport failure (%T)",err)
+		return nil, true, fmt.Errorf("transport failure (%T)", err)
 	}
 	defer resp.Body.Close()
 	if code := resp.StatusCode; code != http.StatusOK {
-		return nil,code == 408 || code >= 500,fmt.Errorf("HTTP %d",code)
+		return nil, code == 408 || code >= 500, fmt.Errorf("HTTP %d", code)
 	}
-	data,err := io.ReadAll(io.LimitReader(resp.Body,maxBodyBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	s.stats.AddBytesIn(int64(len(data)))
 	if len(data) > maxBodyBytes {
-		return nil,false,errors.New("object exceeds 16 MiB")
+		return nil, false, errors.New("object exceeds 16 MiB")
 	}
-	if err != nil || len(data)==0 {
-		return nil,true,errors.New("incomplete response")
+	if err != nil || len(data) == 0 {
+		return nil, true, errors.New("incomplete response")
 	}
 	ct := resp.Header.Get("Content-Type")
-	if strings.HasPrefix(strings.ToLower(ct),"text/html") || (manifest && !playlist(data)) {
-		return nil,true,errors.New("invalid upstream content")
+	if strings.HasPrefix(strings.ToLower(ct), "text/html") || (manifest && !playlist(data)) {
+		return nil, true, errors.New("invalid upstream content")
 	}
 	ttl := ttlForPath(raw)
 	var stale time.Time
 	now := time.Now()
 	if playlist(data) {
-		if bytes.Contains(data,[]byte("#EXT-X-STREAM-INF:")) {
+		if bytes.Contains(data, []byte("#EXT-X-STREAM-INF:")) {
 			ttl = masterTTL
 		} else {
 			target := duration(data)
-			ttl = min(mediaTTL,target/2)
-			stale = now.Add(ttl+min(target,4*time.Second))
+			ttl = min(mediaTTL, target/2)
+			stale = now.Add(ttl + min(target, 4*time.Second))
 		}
 	}
 	return &cache.Item{
-		Body:data, ContentType:ct, StatusCode:200,
-		FinalURL:resp.Request.URL.String(), ExpiresAt:now.Add(ttl), StaleUntil:stale,
-	},false,nil
+		Body: data, ContentType: ct, StatusCode: 200,
+		FinalURL: resp.Request.URL.String(), ExpiresAt: now.Add(ttl), StaleUntil: stale,
+	}, false, nil
 }

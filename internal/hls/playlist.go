@@ -110,7 +110,7 @@ func ProcessPlaylist(body string, playlistURL *url.URL, profile string, rewrite 
 	}
 
 	if len(variants) == 0 {
-		return rewriteAllLines(rawLines, playlistURL, rewrite)
+		return ""
 	}
 
 	selected := selectVariant(variants, profile)
@@ -162,7 +162,7 @@ func selectVariant(variants []variant, profile string) variant {
 	})
 
 	limit := map[string]int{"480p": 480, "720p": 720, "1080p": 1080}[profile]
-	for i := len(sorted)-1; i >= 0; i-- {
+	for i := len(sorted) - 1; i >= 0; i-- {
 		if sorted[i].height == limit {
 			return sorted[i]
 		}
@@ -205,9 +205,9 @@ func rewriteAttrURI(line string, playlistURL *url.URL, rewrite URIRewriter) stri
 
 func Resolutions(body string) map[string]bool {
 	out := make(map[string]bool)
-	for _, line := range strings.Split(body,"\n") {
-		if strings.HasPrefix(strings.TrimSpace(line),"#EXT-X-STREAM-INF:") {
-			if m := reResolution.FindStringSubmatch(line); len(m)==3 {
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "#EXT-X-STREAM-INF:") {
+			if m := reResolution.FindStringSubmatch(line); len(m) == 3 {
 				out[m[2]+"p"] = true
 			}
 		}

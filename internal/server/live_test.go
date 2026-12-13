@@ -2,7 +2,6 @@ package server
 
 import (
 	"io"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -73,7 +72,7 @@ func TestLiveRelay(t *testing.T) {
 			}
 			for _, selection := range []struct {
 				value string
-				want int
+				want  int
 			}{{"1080p,720p,480p", 12}, {"720p,480p", 7}} {
 				if err := os.WriteFile(filepath.Join(dir, "main.profiles"), []byte(selection.value), 0600); err != nil {
 					t.Fatal(err)
@@ -88,12 +87,12 @@ func TestLiveRelay(t *testing.T) {
 					t.Fail()
 				}
 			}
-			if _, code := get(prefix+"ch76-fhd/index.m3u8"); code != 404 {
+			if _, code := get(prefix + "ch76-fhd/index.m3u8"); code != 404 {
 				t.Error("removed profile still accessible")
 			}
 			audio := regexp.MustCompile(`URI="([^"]+)"`)
 			var wg sync.WaitGroup
-			for _, id := range []string{"ch76","ch77","ch78","r31-sd","r32-sd"} {
+			for _, id := range []string{"ch76", "ch77", "ch78", "r31-sd", "r32-sd"} {
 				wg.Add(1)
 				go func() {
 					defer wg.Done()
@@ -108,7 +107,7 @@ func TestLiveRelay(t *testing.T) {
 						if strings.HasPrefix(line, prefix) {
 							video = line
 						}
-						if strings.HasPrefix(line, "#EXT-X-MEDIA:") && strings.Contains(line,"TYPE=AUDIO") && sound == "" {
+						if strings.HasPrefix(line, "#EXT-X-MEDIA:") && strings.Contains(line, "TYPE=AUDIO") && sound == "" {
 							if match := audio.FindStringSubmatch(line); len(match) == 2 {
 								sound = match[1]
 							}
@@ -121,7 +120,7 @@ func TestLiveRelay(t *testing.T) {
 							_, status = get(seg)
 						}
 						if status != 200 {
-							t.Errorf("%s audio=%d",id,status)
+							t.Errorf("%s audio=%d", id, status)
 						}
 					}
 					var times []int64
@@ -130,19 +129,19 @@ func TestLiveRelay(t *testing.T) {
 					for poll := 0; poll < 12 && len(times) < 4 && time.Since(start) < 45*time.Second; poll++ {
 						pl, status := get(video)
 						if status != 200 {
-							t.Errorf("%s media=%d", id,status)
+							t.Errorf("%s media=%d", id, status)
 							break
 						}
 						seg, key, seconds := liveEdge(pl)
 						if seg == "" || seconds <= 0 {
-							t.Errorf("%s missing media",id)
+							t.Errorf("%s missing media", id)
 							break
 						}
 						if seg != last {
 							last = seg
 							if key != "" {
 								if _, st := get(key); st != 200 {
-									t.Errorf("%s key=%d",id,st)
+									t.Errorf("%s key=%d", id, st)
 									break
 								}
 							}
@@ -151,7 +150,7 @@ func TestLiveRelay(t *testing.T) {
 							elapsed := time.Since(begin)
 							if code != 200 {
 								failures++
-								t.Errorf("%s segment=%d", id,code)
+								t.Errorf("%s segment=%d", id, code)
 							} else {
 								if first < 0 {
 									first = time.Since(start).Milliseconds()
@@ -163,7 +162,7 @@ func TestLiveRelay(t *testing.T) {
 							}
 						}
 						if len(times) < 4 {
-							time.Sleep(time.Duration(min(5.0,max(1.0,seconds/2))*float64(time.Second)))
+							time.Sleep(time.Duration(min(5.0, max(1.0, seconds/2)) * float64(time.Second)))
 						}
 					}
 					slices.Sort(times)
@@ -171,17 +170,17 @@ func TestLiveRelay(t *testing.T) {
 						t.Errorf("%s insufficient distinct segments", id)
 					}
 					var worst int64
-					if len(times)>0 {
+					if len(times) > 0 {
 						worst = times[len(times)-1]
 					}
-					t.Logf("PLAY %s %s segments=%d first_ms=%d worst_ms=%d slow=%d errors=%d separate_audio=%t",mode,id,len(times),first,worst,slow,failures,sound!="")
+					t.Logf("PLAY %s %s segments=%d first_ms=%d worst_ms=%d slow=%d errors=%d separate_audio=%t", mode, id, len(times), first, worst, slow, failures, sound != "")
 				}()
 			}
 			wg.Wait()
 			before := tr.Snapshot().TotalBytesIn
-			time.Sleep(3*time.Second)
+			time.Sleep(3 * time.Second)
 			after := tr.Snapshot().TotalBytesIn
-			t.Logf("TOTAL %s upstream_MiB=%.2f cache_MiB=%.2f retries=%d stale=%d limited=%d errors=%d tail_bytes=%d",mode,float64(after)/(1<<20),mc.Stats().UsedMB,s.retries.Load(),s.stales.Load(),s.limited.Load(),s.failures.Load(),after-before)
+			t.Logf("TOTAL %s upstream_MiB=%.2f cache_MiB=%.2f retries=%d stale=%d limited=%d errors=%d tail_bytes=%d", mode, float64(after)/(1<<20), mc.Stats().UsedMB, s.retries.Load(), s.stales.Load(), s.limited.Load(), s.failures.Load(), after-before)
 		})
 	}
 }
@@ -192,16 +191,16 @@ func liveEdge(body string) (seg, key string, seconds float64) {
 	for _, line := range strings.Split(body, "\n") {
 		line = strings.TrimSpace(line)
 		switch {
-		case strings.HasPrefix(line,"#EXT-X-KEY:"):
+		case strings.HasPrefix(line, "#EXT-X-KEY:"):
 			active = ""
-			if _, value, ok := strings.Cut(line,`URI="`); ok {
-				active, _, _ = strings.Cut(value,`"`)
+			if _, value, ok := strings.Cut(line, `URI="`); ok {
+				active, _, _ = strings.Cut(value, `"`)
 			}
-		case strings.HasPrefix(line,"#EXTINF:"):
-			v,_,_ := strings.Cut(strings.TrimPrefix(line,"#EXTINF:"),",")
-			length,_ = strconv.ParseFloat(v,64)
-		case line != "" && !strings.HasPrefix(line,"#"):
-			seg,key,seconds = line,active,length
+		case strings.HasPrefix(line, "#EXTINF:"):
+			v, _, _ := strings.Cut(strings.TrimPrefix(line, "#EXTINF:"), ",")
+			length, _ = strconv.ParseFloat(v, 64)
+		case line != "" && !strings.HasPrefix(line, "#"):
+			seg, key, seconds = line, active, length
 		}
 	}
 	return

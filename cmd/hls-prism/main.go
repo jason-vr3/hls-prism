@@ -93,6 +93,7 @@ func cmdServe(args []string) {
 	publicPort := fs.String("public-port", envOr("RELAY_PORT", "8080"), "Public port for generated links")
 	cacheMB := fs.Int("cache-mb", envIntOr("CACHE_MB", 128), "In-memory micro-cache size in MB")
 	maxConns := fs.Int("max-conns", envIntOr("MAX_CONNS_PER_TOKEN", 8), "Max concurrent connections per token (0 = unlimited)")
+	fs.String("loading-mode", "", "Deprecated compatibility flag for existing service scripts")
 	_ = fs.Parse(args)
 
 	channelsPath := filepath.Join(*configDir, "channels.conf")
@@ -118,14 +119,14 @@ func cmdServe(args []string) {
 	mc.StartJanitor(30*time.Second, stop)
 	store.StartWatcher(3*time.Second, stop, log.Printf)
 
-	smooth := envOr("PLAYBACK_MODE","balanced") == "smooth"
+	smooth := envOr("PLAYBACK_MODE", "balanced") == "smooth"
 	srv := server.New(server.Options{
 		ListenAddr:       *listen,
 		AdminAddr:        *admin,
 		PublicHost:       *publicHost,
 		PublicPort:       *publicPort,
 		MaxConnsPerToken: *maxConns,
-		Smooth: smooth,
+		Smooth:           smooth,
 	}, store, mc, tr)
 
 	pubHTTP := &http.Server{
@@ -287,7 +288,7 @@ func cmdToken(args []string) {
 			fmt.Fprintf(os.Stderr, "删除失败: %v\n", err)
 			os.Exit(1)
 		}
-		_ = os.Remove(filepath.Join(tokensDir,user+".profiles"))
+		_ = os.Remove(filepath.Join(tokensDir, user+".profiles"))
 		triggerReload(*admin)
 		fmt.Printf("已吊销用户 %s 的 token（立刻失效，其他用户不受影响）\n", user)
 
@@ -379,12 +380,12 @@ func cmdStats(args []string) {
 	}
 
 	var data struct {
-		Stats       stats.Snapshot `json:"stats"`
-		Cache       cache.Snapshot `json:"cache"`
-		Channels    int            `json:"channels"`
-		Endpoints   int            `json:"endpoints"`
-		Tokens      int            `json:"tokens"`
-		Playback map[string]int64 `json:"playback"`
+		Stats     stats.Snapshot   `json:"stats"`
+		Cache     cache.Snapshot   `json:"cache"`
+		Channels  int              `json:"channels"`
+		Endpoints int              `json:"endpoints"`
+		Tokens    int              `json:"tokens"`
+		Playback  map[string]int64 `json:"playback"`
 	}
 	if err := json.Unmarshal(body, &data); err != nil {
 		fmt.Println(string(body))
@@ -394,7 +395,7 @@ func cmdStats(args []string) {
 	fmt.Printf("运行时长: %s | 源频道: %d | 输出流: %d | Token 用户: %d\n",
 		formatDuration(data.Stats.UptimeSeconds), data.Channels, data.Endpoints, data.Tokens)
 	fmt.Printf("回源重试 %d | 过期兜底 %d | 回源失败 %d | 并发限制 %d | 预取成功 %d\n",
-		data.Playback["retries"],data.Playback["stale"],data.Playback["errors"],data.Playback["limited"],data.Playback["prefetched"])
+		data.Playback["retries"], data.Playback["stale"], data.Playback["errors"], data.Playback["limited"], data.Playback["prefetched"])
 	fmt.Printf("累计流量: 回源 ↓ %s | 分发 ↑ %s\n",
 		formatBytes(data.Stats.TotalBytesIn), formatBytes(data.Stats.TotalBytesOut))
 	fmt.Printf("内存缓存: %.2f / %.0f MB (%d 项) | 命中率: %.1f%% (HIT %d / MISS %d)\n",

@@ -50,9 +50,9 @@ type Store struct {
 	tokens    map[string]string          // token -> username
 	users     map[string]string          // username -> token
 
-	lastSig string
+	lastSig  string
 	reloadMu sync.Mutex
-	custom map[string][]*StreamEndpoint
+	custom   map[string][]*StreamEndpoint
 }
 
 func NewStore(channelsPath, tokensDir string) (*Store, error) {
@@ -145,7 +145,7 @@ func (s *Store) Reload() error {
 		}
 		seen := make(map[string]bool)
 		for _, p := range strings.Split(strings.TrimSpace(string(data)), ",") {
-			suffix, ok := map[string]string{"480p":"-sd", "720p":"", "1080p":"-fhd"}[p]
+			suffix, ok := map[string]string{"480p": "-sd", "720p": "", "1080p": "-fhd"}[p]
 			if !ok || seen[p] {
 				return fmt.Errorf("invalid profile for %s: %q", user, p)
 			}
@@ -155,7 +155,7 @@ func (s *Store) Reload() error {
 				if ep := endpoints[id]; ep != nil && (ep.Channel != ch || ep.Profile != p) {
 					return fmt.Errorf("duplicate output ID %s", id)
 				}
-				custom[user] = append(custom[user], &StreamEndpoint{OutID:id, Profile:p, Channel:ch})
+				custom[user] = append(custom[user], &StreamEndpoint{OutID: id, Profile: p, Channel: ch})
 			}
 		}
 	}
@@ -312,9 +312,10 @@ func (s *Store) Users() map[string]string {
 }
 
 // parseChannelsFile reads pipe-separated lines:
-//   id|name|url                       (defaults: group="Live", profiles="720p,1080p")
-//   id|name|group|url                 (defaults: profiles="720p,1080p")
-//   id|name|group|url|720p,1080p      (full 5-column format)
+//
+//	id|name|url                       (defaults: group="Live", profiles="720p,1080p")
+//	id|name|group|url                 (defaults: profiles="720p,1080p")
+//	id|name|group|url|720p,1080p      (full 5-column format)
 func parseChannelsFile(path string) ([]*Channel, map[string]*StreamEndpoint, []string, error) {
 	f, err := os.Open(path)
 	if err != nil {

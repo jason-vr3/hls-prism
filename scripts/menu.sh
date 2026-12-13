@@ -1,6 +1,6 @@
 #!/bin/bash
 # hls-prism 统一管理菜单（支持 Docker / Ubuntu-Debian 裸机 / OpenWrt 原生）
-# 用法：bash scripts/menu.sh  或  hls-prism-menu
+# 用法：bash scripts/menu.sh  或  hls-menu
 # 可用 PRISM_BACKEND=docker|baremetal 强制指定后端。
 set -u
 
@@ -78,6 +78,75 @@ prism_cli() {
     CONFIG_DIR="$CONFIG_DIR" RELAY_HOST="$RELAY_HOST" RELAY_PORT="$RELAY_PORT" ADMIN_ADDR="$ADMIN_ADDR" "$PRISM_BIN" "$@"
   fi
 }
+
+import_channels() (
+  set -eo pipefail
+  umask 077
+  local kind=$1 address name group line file mode answer work
+  work=$(mktemp -d "$CONFIG_DIR/.import.XXXXXX")
+  trap 'rm -rf -- "$work"' EXIT
+  case $kind in
+    2)
+      read -rp "直播源 HTTP(S) 地址: " address
+      read -rp "频道名称: " name
+      read -rp "分组 [Live]: " group
+      [[ -n $name && $name != *,* && $name != *'|'* && $group != *'|'* ]] || { fail "请检查名称和分组"; exit 1; }
+      printf '%s,#genre#\n%s,%s\n' "${group:-Live}" "$name" "$address" > "$work/input"
+      ;;
+    3)
+      echo "粘贴 名称,URL 或 M3U，单独输入 END 完成"
+      while IFS= read -r line; do
+        [[ $line == END ]] && break
+        printf '%s\n' "$line"
+      done > "$work/input"
+      [[ $line == END ]] || exit 1
+      ;;
+    4)
+      read -rp "宿主机 M3U/TXT 文件路径: " file
+      [[ -f $file ]] || { fail "文件不存在"; exit 1; }
+      head -c 4194305 "$file" > "$work/input"
+      ;;
+    5)
+      read -rsp "远程 M3U/TXT 订阅地址（隐藏输入）: " address
+      echo
+      curl -fsSL --proto '=http,https' --proto-redir '=http,https' --max-time 25 --max-filesize 4194304 "$address" -o "$work/input"
+      ;;
+  esac
+  read -rp "1 追加去重  2 合并更新  3 覆盖全部  0 取消 [1]: " mode
+  case $mode in
+    1|"") mode=append ;;
+    2) mode=merge ;;
+    3) mode=replace ;;
+    *) return 0 ;;
+  esac
+  if [[ ! -f $CHANNELS_CONF ]]; then touch "$CHANNELS_CONF"; fi
+  cp "$CHANNELS_CONF" "$work/before"
+  if [[ $BACKEND == docker ]]; then
+    docker exec -i "$CONTAINER" hls-prism import "$mode" < "$work/input" > "$work/next"
+  else
+    prism_cli import "$mode" < "$work/input" > "$work/next"
+  fi
+  [[ -s $work/next ]] || exit 1
+  if [[ $mode == replace ]]; then
+    read -rp "原有频道将全部替换，输入 REPLACE 确认: " answer
+    [[ $answer == REPLACE ]] || return 0
+  else
+    read -rp "确认写入？[y/N] " answer
+    [[ $answer == [yY] ]] || return 0
+  fi
+  mkdir "$CONFIG_DIR/.channel-lock" || { fail "其他管理员正在写入"; exit 1; }
+  trap 'rmdir "$CONFIG_DIR/.channel-lock"; rm -rf -- "$work"' EXIT
+  [[ $(sha256sum < "$work/before") == "$(sha256sum < "$CHANNELS_CONF")" ]] || { fail "清单已变化，请重新导入"; exit 1; }
+  cp "$work/before" "$CHANNELS_CONF.bak"
+  mv "$work/next" "$CHANNELS_CONF"
+  if ! prism_cli reload; then
+    mv "$work/before" "$CHANNELS_CONF"
+    prism_cli reload || true
+    fail "加载失败，已恢复原清单"
+    exit 1
+  fi
+  ok "已导入，请刷新订阅"
+)
 
 svc_running() {
   if [ "$BACKEND" = docker ]; then
@@ -546,19 +615,16 @@ submenu_status() {
 submenu_channel() {
   while true; do
     menu_header "频道管理"
-    echo "  1) 查看频道与输出流列表"
-    echo "  2) 测试上游源站连通性"
-    echo "  3) 测试下游 480p / 720p / 1080p 链路"
-    echo "  4) 编辑 channels.conf（自动热重载）"
-    echo ""
-    echo "  0) 返回主菜单"
-    echo ""
-    read -rp "请选择 [0-4]: " o || return
+    echo "  1 查看频道    2 单频道添加    3 批量粘贴"
+    echo "  4 本地文件    5 远程订阅      6 编辑或删除"
+    echo "  7 测试上游    8 测试播放      0 返回"
+    read -rp "请选择 [0-8]: " o || return
     case "$o" in
       1) show_channels ;;
-      2) test_upstream ;;
-      3) test_downstream ;;
-      4) edit_channels ;;
+      2|3|4|5) import_channels "$o"; pause ;;
+      6) edit_channels ;;
+      7) test_upstream ;;
+      8) test_downstream ;;
       0) return ;;
       *) warn "无效选项"; sleep 1 ;;
     esac
@@ -612,6 +678,105 @@ submenu_service() {
 }
 
 
+backup_menu() (
+  set -eo pipefail
+  umask 077
+  local base choice index snapshot selected staging answer
+  base=$(dirname "$CONFIG_DIR")
+  [[ -d $TOKEN_DIR && ! -L $TOKEN_DIR && ! -L $CONFIG_DIR && -f $CHANNELS_CONF ]] ||
+    { fail "请确认频道文件和用户目录"; exit 1; }
+  read -rp "1 备份频道和用户  2 恢复频道和用户  0 返回: " choice
+  case $choice in
+    1) ;;
+    2)
+      local snapshots=()
+      for item in "$base"/.prism-snapshot.?????? "$base"/.prism-backup.??????; do
+        [[ -f $item/config/channels.conf && -d $item/config/tokens && ! -L $item ]] || continue
+        snapshots+=("$item")
+        printf '%d  %s\n' "${#snapshots[@]}" "$item"
+      done
+      (( ${#snapshots[@]} )) || { warn "未找到备份"; return 0; }
+      read -rp "备份序号: " index
+      [[ $index =~ ^[1-9][0-9]{0,4}$ ]] && (( index <= ${#snapshots[@]} )) || return 1
+      selected=${snapshots[index-1]}/config
+      read -rp "将恢复频道和所有用户，当前配置会先备份。输入 RESTORE: " answer
+      [[ $answer == RESTORE ]] || return 0 ;;
+    *) return 0 ;;
+  esac
+  mkdir "$base/.prism-maintenance" || return 1
+  trap 'rmdir "$base/.prism-maintenance"' EXIT
+  snapshot=$(mktemp -d "$base/.prism-snapshot.XXXXXX")
+  mkdir "$snapshot/config"
+  cp -a "$CHANNELS_CONF" "$TOKEN_DIR" "$snapshot/config/"
+  echo "已备份至 $snapshot"
+  [[ $choice == 2 ]] || return 0
+  staging=$(mktemp -d "$CONFIG_DIR/.restore.XXXXXX")
+  trap 'rm -rf -- "$staging"; rmdir "$base/.prism-maintenance"' EXIT
+  cp -a "$selected/channels.conf" "$selected/tokens" "$staging/"
+  [[ ! -L $staging/channels.conf && ! -L $staging/tokens && -s $staging/tokens/main.txt ]] || return 1
+  mv "$TOKEN_DIR" "$staging/previous"
+  if mv "$staging/tokens" "$TOKEN_DIR" && mv "$staging/channels.conf" "$CHANNELS_CONF" && prism_cli reload; then
+    ok "恢复完成，请刷新订阅"
+  else
+    if [[ -d $TOKEN_DIR ]]; then mv "$TOKEN_DIR" "$staging/rejected"; fi
+    mv "$staging/previous" "$TOKEN_DIR"
+    cp -p "$snapshot/config/channels.conf" "$CHANNELS_CONF"
+    prism_cli reload || true
+    fail "恢复失败，已回退"
+    exit 1
+  fi
+)
+
+shortcut=/usr/local/bin/hls-menu
+old_shortcut=/usr/local/bin/hls-prism-menu
+
+install_shortcut() {
+  local target=$1
+  [[ -f $target && $EUID == 0 ]] || return 1
+  if [[ -e $shortcut || -L $shortcut ]]; then
+    [[ $shortcut -ef $target ]] || { fail "$shortcut 已被其他安装使用"; return 1; }
+  else
+    mkdir -p /usr/local/bin || return 1
+    chmod 755 "$target" || return 1
+    ln -s "$target" "$shortcut" || return 1
+  fi
+  if [[ -L $old_shortcut && $old_shortcut -ef $target ]]; then
+    rm -f "$old_shortcut"
+  fi
+  ok "管理命令：hls-menu"
+}
+
+# Only the active deployment's managed data may be purged.
+plan_purge() {
+  [[ $base == /* && $base != / && $base != /root && $CONFIG_DIR == "$base/config" &&
+     $(cd "$CONFIG_DIR" && pwd -P) == "$CONFIG_DIR" && ! -L $TOKEN_DIR ]] ||
+    { fail "非标准目录或符号链接，请手动核实挂载"; return 1; }
+  if [[ $BACKEND == docker ]]; then
+    [[ -f $base/scripts/menu.sh && -f $base/docker-compose.yml ]] || return 1
+  fi
+  shopt -s nullglob
+  data_files=("$ENV_FILE" "$ENV_FILE.bak" "$CHANNELS_CONF" "$CHANNELS_CONF.bak"
+              "$CONFIG_DIR"/channels-*.m3u "$TOKEN_DIR"/*.txt "$TOKEN_DIR"/*.profiles
+              "$TOKEN_DIR"/.profiles-* "$base"/prism-port.??????.bak)
+  backups=()
+  for folder in "$base"/.prism-backup.?????? "$base"/.prism-snapshot.??????; do
+    [[ -d $folder && ! -L $folder && -d $folder/config && ! -L $folder/config ]] || continue
+    backups+=("$folder")
+  done
+  echo "清除后原订阅将失效。以下为配置、频道、用户及备份范围："
+  printf '  %s\n' "${data_files[@]}" "${backups[@]}"
+}
+
+uninstall_menu() {
+  local choice
+  echo "1 卸载并保留配置及用户    2 卸载并清除配置、用户和项目备份    0 返回"
+  read -rp "请选择: " choice || return
+  case $choice in
+    1) maintenance_menu remove ;;
+    2) maintenance_menu purge ;;
+  esac
+}
+
 # Maintenance runs in a subshell so a failed operation cannot fall through.
 prism_compose() {
   (cd "$DOCKER_DIR" && "${compose_cmd[@]}" "$@")
@@ -643,15 +808,15 @@ maintain_prism() (
     fi
     base=$DOCKER_DIR
     menu=$base/scripts/menu.sh
-    cid=$(prism_compose ps -q hls-prism)
+    cid=$(prism_compose ps -a -q hls-prism)
     [[ -n $cid && $(docker inspect -f '{{.Id}}' "$cid") == "$(docker inspect -f '{{.Id}}' "$CONTAINER")" ]] ||
-      { fail "请从原 Compose 项目目录操作运行中的容器"; exit 1; }
+      { fail "请从原 Compose 项目目录操作对应容器"; exit 1; }
     mount=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/config"}}{{.Source}}{{end}}{{end}}' "$cid")
     [[ $mount == "$(cd "$CONFIG_DIR" && pwd -P)" ]] || { fail "配置挂载路径不匹配"; exit 1; }
   else
     base=$INSTALL_DIR
     menu=$base/menu.sh
-    if [[ -f $base/scripts/menu.sh && ( ! -f $menu || /usr/local/bin/hls-prism-menu -ef $base/scripts/menu.sh ) ]]; then
+    if [[ -f $base/scripts/menu.sh && ( ! -f $menu || $shortcut -ef $base/scripts/menu.sh || $old_shortcut -ef $base/scripts/menu.sh ) ]]; then
       menu=$base/scripts/menu.sh
     fi
     binary=${PRISM_BIN:-$binary}
@@ -680,7 +845,12 @@ maintain_prism() (
       { fail "菜单链接目标与项目不一致，请核实"; exit 1; }
     menu=$repo/scripts/menu.sh
   fi
-  if [[ $action == remove ]]; then
+  if [[ $action == purge ]]; then
+    plan_purge
+    warn "将卸载 $BACKEND 服务。保留源代码、外部备份和共享镜像。"
+    read -rp "输入 DELETE ALL 永久清除上述数据: " answer
+    [[ $answer == 'DELETE ALL' ]] || exit 2
+  elif [[ $action == remove ]]; then
     warn "将停止播放并删除服务程序或 Compose 容器。保留配置、备份及 Docker 镜像。"
     read -rp "输入 DELETE 确认卸载，其他输入取消: " answer
     [[ $answer == DELETE ]] || exit 2
@@ -701,7 +871,7 @@ maintain_prism() (
   lock=$base/.prism-maintenance
   mkdir "$lock" || { fail "已有维护任务，请检查 $lock"; exit 1; }
   trap 'rmdir "$lock"' EXIT
-  if [[ $action == remove ]]; then
+  if [[ $action == remove || $action == purge ]]; then
     if [[ $BACKEND == docker ]]; then
       prism_compose rm -sf hls-prism
     else
@@ -714,16 +884,22 @@ maintain_prism() (
         "$init" disable
         rm -f "$init"
       fi
-      if [[ $(readlink /usr/local/bin/hls-prism-menu || true) == "$menu" ]]; then
-        rm -f /usr/local/bin/hls-prism-menu
-      fi
       if [[ $(readlink /usr/local/bin/hls-prism || true) == "$binary" ]]; then
         rm -f /usr/local/bin/hls-prism
       fi
       rm -f "$binary"
       if [[ $menu == "$base/menu.sh" ]]; then rm -f "$menu"; fi
     fi
-    ok "卸载完成，配置已保留"
+    for link in "$shortcut" "$old_shortcut"; do
+      if [[ -L $link && $(readlink "$link") == "$menu" ]]; then rm -f "$link"; fi
+    done
+    if [[ $action == purge ]]; then
+      rm -f -- "${data_files[@]}"
+      for folder in "${backups[@]}"; do rm -rf -- "$folder"; done
+      ok "卸载完成，已清除所列配置和用户数据"
+    else
+      ok "卸载完成，配置已保留"
+    fi
     exit 0
   fi
 
@@ -824,6 +1000,7 @@ maintain_prism() (
   }
   if "${restart[@]}" && check_service && [[ $(prism_cli version) == "hls-prism $release" ]] && finish_upgrade; then
     trap - INT TERM
+    install_shortcut "$menu" || warn "快捷命令未注册，请使用 bash $menu"
     ok "升级完成，请重新打开菜单"
     touch "$backup/.prism-complete"
     # Rotate only successful backups created by this menu.
@@ -884,28 +1061,15 @@ main_menu() {
     hp=$(host_port_str)
     T=$(main_token)
 
-    menu_header "hls-prism 管理  ·  :$RELAY_PORT ($BACKEND)"
-    echo "  菜单 v2.2.2  ·  配置目录 $CONFIG_DIR"
-    echo -e "  状态: $st_txt  ·  地址: $hp  ·  缓存: ${CACHE_MB}MB"
-    printf "%s\n" "$cpu_line"
-    printf "  带宽: ↓ %s Mbps  ↑ %s Mbps  (2秒刷新)\n" "$rx_mbps" "$tx_mbps"
-    echo ""
-    echo "  1) 状态与监控"
-    echo "  2) 频道管理"
-    echo "  3) 用户 / Token 管理"
-    echo "  4) 服务管理"
-    echo "  5) 用户清晰度与订阅"
-    echo "  6) 升级软件"
-    echo "  7) 卸载软件（保留配置）"
-    echo ""
-    echo "  0) 退出 (按 0，不用回车)"
-    echo ""
-    if [ -n "$T" ]; then
-      echo -e "${C_BOLD}  主用户 main 在线订阅 (TiviMate / APTV)${C_RESET}"
-      echo "  http://$hp/$T/playlist.m3u"
-    fi
-    echo ""
-    echo "  (2秒自动刷新，按对应数字选择，0 退出)"
+    clear
+    echo -e "${C_BOLD}HLS-Prism 2.3.0 · hls-menu${C_RESET}  $st_txt  $BACKEND  $hp"
+    echo "配置目录 $CONFIG_DIR"
+    printf "%s  缓存 %s MB\n" "$cpu_line" "$CACHE_MB"
+    printf "网卡 ↓ %s Mbps  ↑ %s Mbps\n" "$rx_mbps" "$tx_mbps"
+    echo "1 状态监控   2 频道管理   3 用户管理   4 服务设置"
+    echo "5 清晰度     6 升级软件   7 卸载软件   8 备份恢复"
+    if [[ -n $T ]]; then printf 'main  http://%s/%s/playlist.m3u\n' "$hp" "$T"; fi
+    echo "按数字选择 · 0 退出 · 每 2 秒刷新"
 
     opt=""
     if read -t 2 -n 1 -s opt 2>/dev/null; then
@@ -917,8 +1081,9 @@ main_menu() {
         4) submenu_service ;;
         5) profiles_menu ;;
         6) maintenance_menu upgrade ;;
-        7) maintenance_menu remove ;;
-        0) echo "再见"; exit 0 ;;
+        7) uninstall_menu ;;
+        8) backup_menu; pause ;;
+        0) exit 0 ;;
         *) ;;
       esac
     else
@@ -929,4 +1094,19 @@ main_menu() {
   done
 }
 
+if [[ $BACKEND == baremetal && -f $INSTALL_DIR/menu.sh && ! -f $INSTALL_DIR/scripts/menu.sh ]]; then
+  command_target=$INSTALL_DIR/menu.sh
+else
+  command_target=$project/scripts/menu.sh
+fi
+case ${1:-} in
+  --uninstall) uninstall_menu; exit ;;
+  --install-command) install_shortcut "$command_target"; exit ;;
+esac
+if [[ $EUID == 0 && ( ! -e $shortcut || -L $old_shortcut ) ]]; then
+  if [[ $SCRIPT_DIR == "$project/scripts" || ( $BACKEND == baremetal && $SCRIPT_DIR == "$INSTALL_DIR" ) ]]; then
+    install_shortcut "$command_target" || true
+  fi
+fi
+trap 'if [[ -x $shortcut ]]; then echo "再次进入管理菜单：hls-menu"; fi' EXIT
 main_menu

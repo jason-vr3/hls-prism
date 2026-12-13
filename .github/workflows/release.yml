@@ -89,6 +89,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           body: |
-            修复粘贴多行命令时安装脚本误读端口的问题。新裸机固定使用 /root/hls-prism，已有旧服务保留原路径。Docker 使用原 Compose 目录。
+            使用 hls-menu 进入紧凑管理菜单。支持单频道、批量粘贴、本地文件和远程订阅导入，支持备份恢复及两种卸载方式。
+            新裸机固定使用 /root/hls-prism，已有旧服务保留原路径。Docker 使用原 Compose 目录。
             [安装、升级和启动故障处理](https://github.com/jason-vr3/hls-prism/blob/${{ github.ref_name }}/README.md#升级与卸载)
           files: dist/*

@@ -39,7 +39,7 @@ fi
 echo "== 1/4 准备 hls-prism 二进制 ($ARCH, $INIT_SYS) =="
 if [ -e /etc/systemd/system/hls-prism.service ] || [ -e /etc/init.d/hls-prism ] ||
    [ -e /usr/local/bin/hls-prism ] || [ -L /usr/local/bin/hls-prism ] ||
-   [ -e /usr/local/bin/hls-prism-menu ] || [ -L /usr/local/bin/hls-prism-menu ]; then
+   [ -e /usr/local/bin/hls-menu ] || [ -L /usr/local/bin/hls-menu ]; then
   echo "检测到已有安装，请使用新版菜单第 6 项升级。旧版迁移见 README。"
   exit 1
 fi
@@ -108,7 +108,7 @@ if [ ! -f "$INSTALL_DIR/config/channels.conf" ]; then
   cp "$INSTALL_DIR/config/channels.example.conf" "$INSTALL_DIR/config/channels.conf"
 fi
 chmod 755 "$INSTALL_DIR/scripts/menu.sh"
-ln -s "$INSTALL_DIR/scripts/menu.sh" /usr/local/bin/hls-prism-menu
+ln -s "$INSTALL_DIR/scripts/menu.sh" /usr/local/bin/hls-menu
 ln -s "$BIN_PATH" /usr/local/bin/hls-prism
 
 echo "== 3/4 端口与公网地址配置 =="
@@ -192,7 +192,7 @@ fi
 echo ""
 echo "安装完成！"
 echo "  频道配置：$INSTALL_DIR/config/channels.conf（改完 3 秒内自动热重载）"
-echo "  管理菜单：bash $INSTALL_DIR/scripts/menu.sh  或直接输入  hls-prism-menu"
+echo "  管理菜单：bash $INSTALL_DIR/scripts/menu.sh  或直接输入  hls-menu"
 echo ""
 CONFIG_DIR="$INSTALL_DIR/config" RELAY_HOST="${RELAY_HOST:-127.0.0.1}" RELAY_PORT="${RELAY_PORT:-8080}" \
   "$BIN_PATH" token list 2>/dev/null | head -20 || true

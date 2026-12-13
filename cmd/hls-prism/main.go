@@ -24,7 +24,7 @@ import (
 	"github.com/jason-vr3/hls-prism/internal/stats"
 )
 
-var version = "v2.2.2"
+var version = "v2.3.0"
 
 func envOr(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -56,6 +56,14 @@ func main() {
 		cmdStats(os.Args[2:])
 	case "reload":
 		cmdReload(os.Args[2:])
+	case "import":
+		if len(os.Args) != 3 {
+			log.Fatal("usage: hls-prism import append|merge|replace")
+		}
+		path := filepath.Join(envOr("CONFIG_DIR", "./config"), "channels.conf")
+		if err := config.ImportChannels(path, os.Args[2], os.Stdin, os.Stdout, os.Stderr); err != nil {
+			log.Fatal(err)
+		}
 	case "version", "-v", "--version":
 		fmt.Println("hls-prism", version)
 	case "-h", "--help", "help":
@@ -80,6 +88,7 @@ Usage:
   hls-prism token <subcmd>         Manage tokens: list | add <user> | rm <user> | rotate [user] | m3u [user]
   hls-prism stats [--json]         Show real-time viewers, bandwidth, and cache stats
   hls-prism reload                 Trigger immediate config & token hot-reload
+  hls-prism import <mode>          Preview append, merge or replace from stdin
   hls-prism version                Print version
 `, version)
 }

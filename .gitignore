@@ -12,6 +12,10 @@ alternatives/nginx-njs/config/channels-*.m3u
 /hls-prism
 /dist/
 /.prism-backup.*
+/.prism-snapshot.*
+config/.import.*
+config/.restore.*
+config/.channel-lock/
 /.prism-upgrade.*
 /.prism-maintenance/
 

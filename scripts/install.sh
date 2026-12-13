@@ -40,7 +40,7 @@ echo "== 1/4 准备 hls-prism 二进制 ($ARCH, $INIT_SYS) =="
 if [ -e /etc/systemd/system/hls-prism.service ] || [ -e /etc/init.d/hls-prism ] ||
    [ -e /usr/local/bin/hls-prism ] || [ -L /usr/local/bin/hls-prism ] ||
    [ -e /usr/local/bin/hls-menu ] || [ -L /usr/local/bin/hls-menu ]; then
-  echo "检测到已有安装，请使用新版菜单第 6 项升级。旧版迁移见 README。"
+  echo "检测到已有安装，请使用 hls-menu 第 6 项升级。"
   exit 1
 fi
 if [ "$INIT_SYS" = unknown ]; then

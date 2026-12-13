@@ -1326,7 +1326,7 @@ status_panel() {
   fi
 
   clear 2>/dev/null || true
-  echo -e "${C_BOLD}━━━━ HLS-Prism v2.3.5 · hls-menu ━━━━${C_RESET}"
+  echo -e "${C_BOLD}━━━━ HLS-Prism v2.3.6 · hls-menu ━━━━${C_RESET}"
   echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
   echo " 安装方式：$mode"
   echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"

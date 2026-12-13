@@ -41,7 +41,7 @@ cat > "$project/hls-prism" <<'EOF'
 #!/bin/sh
 case $1 in
   import) exec "$FIXTURE/importer" "$@" ;;
-  version) echo "hls-prism v2.3.5" ;;
+  version) echo "hls-prism v2.3.6" ;;
   stats)
     if [ -n "$LEGACY_STATS" ]; then
       [ "$2" != --menu ] || exit 2
@@ -60,7 +60,7 @@ EOF
 chmod +x "$work/bin/"* "$project/hls-prism" "$project/scripts/menu.sh"
 cp "$project/scripts/menu.sh" "$work/release/"
 cp "$project/hls-prism" "$work/release/hls-prism-linux-amd64"
-echo v2.3.5 > "$work/release/version.txt"
+echo v2.3.6 > "$work/release/version.txt"
 (cd "$work/release" && sha256sum menu.sh hls-prism-* version.txt > checksums.txt)
 git init -q -b main "$project"
 git -C "$project" add scripts go.mod
@@ -69,7 +69,7 @@ git clone -q "$project" "$work/upstream"
 echo updated > "$work/upstream/updated"
 git -C "$work/upstream" add updated
 git -C "$work/upstream" -c user.name=test -c user.email=test@example.org commit -qm release
-git -C "$work/upstream" tag v2.3.5
+git -C "$work/upstream" tag v2.3.6
 for invalid in 'hls-menu # menu' 0 65536 19090; do
   if RELAY_PORT="$invalid" sh "$project/scripts/install.sh" </dev/null; then exit 1; fi
   test ! -e "$project/prism.env"

@@ -93,6 +93,8 @@ plan_purge() {
     [[ -f $base/docker-compose.yml && ! -e $base/prism.env ]] || return 1
     [[ $(prism_compose config --services) == hls-prism ]] ||
       { echo "Compose 项目包含其他服务，停止清理"; return 1; }
+  elif [[ -e $base/.env ]]; then
+    echo "发现 Docker 环境文件，停止裸机清理"; return 1
   fi
   for dir in "${trees[@]}"; do
     verify_tree "$dir" || { echo "路径或挂载检查失败：$dir"; return 1; }
@@ -1179,12 +1181,14 @@ maintain_prism() (
 maintenance_menu() {
   [[ $1 != upgrade ]] || menu_header "升级软件"
   maintain_prism "$1"
-  case $? in
+  local result=$?
+  case $result in
     0) exit 0 ;;
     2) info "已取消" ;;
     *) fail "维护失败，请检查上方提示" ;;
   esac
   pause
+  return "$result"
 }
 
 # ---------- 实时主菜单 ----------

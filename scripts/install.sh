@@ -34,30 +34,41 @@ elif [ -f /etc/openwrt_release ] || [ -x /etc/init.d/rcS ] || command -v procd >
 fi
 
 echo "== 1/4 准备 hls-prism 二进制 ($ARCH, $INIT_SYS) =="
+if [ -x "$BIN_PATH" ] && [ -f "$INSTALL_DIR/prism.env" ]; then
+  echo "检测到已有安装，请使用新版菜单第 6 项升级。旧版迁移见 README。"
+  exit 1
+fi
 mkdir -p "$(dirname "$BIN_PATH")" "$INSTALL_DIR/config/tokens"
+staged=$(mktemp "$BIN_PATH.new.XXXXXX")
+trap 'rm -f "$staged" "$staged.sha256"' EXIT
 
 if [ -x "$ROOT_DIR/hls-prism" ]; then
   echo "使用本地已编译的二进制：$ROOT_DIR/hls-prism"
-  cp "$ROOT_DIR/hls-prism" "$BIN_PATH"
+  cp "$ROOT_DIR/hls-prism" "$staged"
 elif [ -x "$ROOT_DIR/dist/hls-prism-linux-$ARCH" ]; then
   echo "使用本地预编译二进制：$ROOT_DIR/dist/hls-prism-linux-$ARCH"
-  cp "$ROOT_DIR/dist/hls-prism-linux-$ARCH" "$BIN_PATH"
+  cp "$ROOT_DIR/dist/hls-prism-linux-$ARCH" "$staged"
 elif command -v go >/dev/null 2>&1 && [ -f "$ROOT_DIR/go.mod" ]; then
   echo "检测到本地 Go，正在从源码编译..."
-  (cd "$ROOT_DIR" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$BIN_PATH" ./cmd/hls-prism)
+  (cd "$ROOT_DIR" && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o "$staged" ./cmd/hls-prism)
 else
   URL="https://github.com/${REPO}/releases/latest/download/hls-prism-linux-${ARCH}"
   echo "正在下载预编译二进制：$URL"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$URL" -o "$BIN_PATH"
+    curl -fsSL "$URL" -o "$staged"
+    curl -fsSL "${URL%/*}/checksums.txt" -o "$staged.sha256"
   elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$BIN_PATH" "$URL"
+    wget -qO "$staged" "$URL"
+    wget -qO "$staged.sha256" "${URL%/*}/checksums.txt"
   else
     echo "错误：未找到 curl/wget，且本地未提供编译好的二进制。"
     exit 1
   fi
+  awk -v name="hls-prism-linux-$ARCH" -v file="$staged" '$2==name {print $1 "  " file}' "$staged.sha256" | sha256sum -c -
 fi
-chmod 755 "$BIN_PATH"
+chmod 755 "$staged"
+"$staged" version
+mv -f "$staged" "$BIN_PATH"
 
 echo "== 2/4 初始化配置目录 ($INSTALL_DIR) =="
 if [ -f "$ROOT_DIR/config/channels.example.conf" ]; then

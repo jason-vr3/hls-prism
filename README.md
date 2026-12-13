@@ -46,6 +46,33 @@ hls-prism-menu                            # 进入交互式管理菜单
 
 ---
 
+## 升级与卸载（v2.2.0 起）
+
+裸机运行 `hls-prism-menu`，Docker 在原 Compose 目录运行 `bash scripts/menu.sh`。第 6 项输入 `YES` 升级到最新正式版，播放会短暂中断。保持原公网地址、端口、频道和用户 Token 即可继续使用原订阅。完成后重新打开菜单，在播放器中刷新订阅并重新开台。
+
+### 旧版首次升级
+
+需要 Bash、curl、sha256sum 和可用的 HTTPS 证书。先确认有足够空间保存下载文件与备份。以 root 在裸机执行下面的命令。OpenWrt Docker 用户先进入原项目目录（含 `docker-compose.yml`、`scripts/` 和 `config/`），将第一行改为 `backend=docker`。临时菜单打开后按 6，再输入 YES。
+
+```sh
+backend=baremetal
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  url=https://github.com/jason-vr3/hls-prism/releases/download/v2.2.0
+  curl -fsSL "$url/menu.sh" -o "$work/menu.sh"
+  curl -fsSL "$url/checksums.txt" -o "$work/checksums.txt"
+  (cd "$work" && grep '  menu.sh$' checksums.txt | sha256sum -c -)
+  PRISM_BACKEND="$backend" PRISM_PROJECT_DIR="$PWD" bash "$work/menu.sh"
+)
+```
+
+* 裸机支持官方 systemd / procd 安装。使用自定义目录时先导出原 `INSTALL_DIR`。程序按 CPU 架构下载并校验，服务定义与环境文件沿用原值。旧版等待片参数仅作启动兼容。
+* Docker 支持官方 Compose V2 或 docker-compose V1、运行中的 `hls-prism` 服务、默认 GHCR latest 镜像和 `./config:/app/config` 挂载。菜单拉取正式版本镜像并重建该服务。原 Compose 文件保留，旧文件如需流畅模式，请把 LOADING_MODE 那一行改为 `- PLAYBACK_MODE=${PLAYBACK_MODE:-balanced}`，再在 .env 设置 PLAYBACK_MODE=smooth 并重建。LuCI 或 docker run 创建的独立容器需先核对挂载、端口和环境变量，再按原方式换镜像。配置仅存在容器内时，先导出 /app/config。
+* 升级前会在安装目录或 Compose 目录创建私有 `.prism-backup.*`，包含配置和旧菜单，裸机还包含旧程序。Docker 保留本机镜像标签 `hls-prism:rollback`，下次升级会更新该标签。重启、健康检查或版本核对失败时自动尝试回滚。备份包含凭据，请妥善保管。确认稳定后可清理过期备份。
+* 第 7 项输入 `DELETE` 才会卸载。裸机移除服务、主程序和菜单，Docker 仅停止并删除目标服务容器。配置、Token、环境文件、备份和 Docker 镜像保留。恢复时裸机按原目录重新安装，Docker 在原目录执行 `docker compose up -d hls-prism`。
+
 ## 频道配置（`config/channels.conf`）
 
 一行一个源，用 `|` 分隔，改完后 **3 秒内自动热重载**（无需重启服务）：
@@ -87,6 +114,6 @@ MIT
 
 `PLAYBACK_MODE=balanced` 默认在媒体列表刷新时预取最新一片，`smooth` 尝试最近两片。全局最多四个并行预取，不轮询空闲频道，不主动改变播放器直播延迟。修改模式后重启服务或重新创建容器。建议 OpenWrt 先使用 balanced。大于 16 MiB 的单个对象会明确报错，Range 在完整对象缓存后处理，不支持超大单文件分段。切换版本或服务重启后，已打开的频道如访问旧子链接，请重新开台。
 
-升级 OpenWrt 需要同步替换旧 procd 启动脚本，删除旧版等待片命令行参数。Docker 本地开发版使用 `docker compose up -d --build --pull never`，并检查实际运行版本。日志不再打印订阅凭据。仅在可信网络或 HTTPS 反向代理后使用，管理端口保持在回环地址。
+旧版 OpenWrt procd 启动脚本可继续使用均衡模式。切换模式时需同步新版脚本中的 PLAYBACK_MODE 环境变量设置。Docker 本地开发版使用 `docker compose up -d --build --pull never`，并检查实际运行版本。仅在可信网络或 HTTPS 反向代理后使用，管理端口保持在回环地址。
 
 在 Linux 上使用 Go 1.23 或更高版本运行 `bash scripts/verify.sh`，执行脚本语法检查、静态检查、模拟源测试和临时编译。安装 GCC 并启用 CGO 时还运行竞态检测。该脚本不启动生产服务。

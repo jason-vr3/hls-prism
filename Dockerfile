@@ -3,7 +3,7 @@ WORKDIR /src
 COPY go.mod ./
 COPY cmd ./cmd
 COPY internal ./internal
-ARG VERSION=v2.2.0-dev
+ARG VERSION=v2.2.0
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/hls-prism ./cmd/hls-prism
 
 FROM alpine:3.20

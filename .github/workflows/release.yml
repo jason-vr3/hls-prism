@@ -11,7 +11,17 @@ permissions:
   packages: write
 
 jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - run: bash scripts/verify.sh
+
   docker:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,6 +55,7 @@ jobs:
             VERSION=${{ github.ref_name }}
 
   binaries:
+    needs: [verify, docker]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -65,7 +76,9 @@ jobs:
             CGO_ENABLED=0 GOOS=$GOOS GOARCH=$GOARCH GOARM=$GOARM \
               go build -trimpath -ldflags="-s -w -X main.version=${VER}" -o "$OUT" ./cmd/hls-prism
           done
-          (cd dist && sha256sum hls-prism-* > checksums.txt)
+          cp scripts/menu.sh dist/menu.sh
+          echo "$VER" > dist/version.txt
+          (cd dist && sha256sum hls-prism-* menu.sh version.txt > checksums.txt)
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')

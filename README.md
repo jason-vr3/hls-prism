@@ -13,7 +13,7 @@
 - **内存微缓存 + `singleflight` 去重**：分片缓存全在 RAM 中（默认上限 128MB），**零硬盘写入**（保护路由器闪存与 VPS SSD）；多人同时看同一台、或同时看 720p/1080p 共用音轨时，节点只向源站拉 1 份流量。
 - **全平台统一部署**：单二进制零外部依赖（无需安装 FFmpeg、Nginx、Python），一套代码同时支持：
   - **Docker**（约 14MB 多架构镜像：`linux/amd64`、`linux/arm64`、`linux/arm/v7`）
-  - **VPS 裸机**（Ubuntu / Debian `systemd` 一键安装）
+  - **VPS 裸机**（Ubuntu / Debian `systemd`）
   - **OpenWrt 路由器**（支持 Docker 或原生 `procd` 裸机直接运行）
 - **完善的安全与运维**：
   - 每用户独立 Token，热重载秒级生效且**不断开其他观众**；
@@ -24,37 +24,139 @@
 
 ## 快速开始
 
-### 方式一：Docker Compose（推荐，VPS 与 OpenWrt 通用）
+**已有安装？** 直接看[升级与卸载](#升级与卸载)。不要重复克隆，也不要用示例文件覆盖现有配置。
 
-```bash
-git clone https://github.com/jason-vr3/hls-prism.git
-cd hls-prism
-cp .env.example .env                      # 修改 RELAY_HOST 和 RELAY_PORT
-cp config/channels.example.conf config/channels.conf  # 填入你有权转发的标准 HLS 源
-docker compose up -d
-bash scripts/menu.sh --install-command    # 在宿主机以 root 注册 hls-menu
-hls-menu
-```
+| 全新安装方式 | 项目目录 | 服务管理 |
+| --- | --- | --- |
+| [Ubuntu / Debian VPS 裸机](#ubuntu-与-debian-vps-裸机) | 固定 `/root/hls-prism` | systemd |
+| [普通 Docker Compose](#普通-docker-compose) | 自选，示例 `/srv/hls-prism` | Docker Compose |
+| [OpenWrt Docker Compose](#openwrt-docker-compose) | 持久化磁盘上的专用目录 | Docker Compose |
+| [OpenWrt 原生](#openwrt-原生) | 固定 `/root/hls-prism` | procd |
 
-首次启动会自动生成 `config/tokens/main.txt`，在菜单主界面 即可看到在线 M3U 订阅地址。
+选择其中一种方式，以 root 在宿主机上操作。每个代码块执行成功后再继续。安装后单独输入 `hls-menu`，按 **2** 导入有权使用的频道，回到首页复制主用户订阅地址。订阅地址包含 Token，请勿公开。请只在可信网络或 HTTPS 反向代理后使用。
 
-### 方式二：裸机安装（Ubuntu / Debian VPS 和 OpenWrt）
+### Ubuntu 与 Debian VPS 裸机
 
-以 root 登录。全新安装固定在 `/root/hls-prism`，主程序、`prism.env`、`config/` 和 `scripts/menu.sh` 都在这里。两个全局命令是软链接，请保留项目目录。
+适用于使用 systemd 的 VPS。先安装工具，再进入 `/root` 克隆项目。克隆完成后，项目路径为 `/root/hls-prism`。
 
 ```sh
-git clone https://github.com/jason-vr3/hls-prism.git /root/hls-prism
-cd /root/hls-prism
+apt-get update &&
+apt-get install -y git curl bash ca-certificates coreutils &&
+cd /root &&
+git clone https://github.com/jason-vr3/hls-prism.git &&
+cd hls-prism &&
 sh scripts/install.sh
 ```
 
-安装完成后单独执行 `hls-menu`。安装脚本采用默认端口 8080、缓存 128 MB、均衡模式，自动获取公网 IPv4。需要指定参数时，把安装命令换成 `RELAY_HOST=tv.example.com RELAY_PORT=8088 CACHE_MB=128 sh scripts/install.sh`，将域名换成自己的地址。管理端口 19090 保留给本机。
+默认端口 8080，缓存上限 128 MB。脚本尝试获取公网 IPv4。如需指定地址，先把上面最后一行换成 `RELAY_HOST=tv.example.com RELAY_PORT=8088 sh scripts/install.sh`，并替换示例域名。管理端口 19090 仅供本机访问。
+
+- **管理**　运行 `hls-menu`。用 `systemctl status hls-prism --no-pager` 查看状态，用 `journalctl -u hls-prism -n 50 --no-pager` 查看日志。
+- **升级**　按 **6**，输入 `YES`。完成后重新运行 `hls-menu`。
+- **卸载**　按 **7**，选 **1** 保留配置，选 **2** 删除整个项目目录。
+
+主程序、`prism.env`、`config/` 和 `scripts/menu.sh` 都在项目目录内。`/usr/local/bin/hls-prism` 与 `/usr/local/bin/hls-menu` 是软链接，运行期间请保留项目目录。
+
+### 普通 Docker Compose
+
+在 Linux 宿主机上准备 Git、Bash、curl、CA 证书、sha256sum 和文本编辑器。下例在 `/srv/hls-prism` 新建项目，已有安装请沿用原目录。以下命令要求 Docker 正在运行，并已安装 Compose 插件。
+
+```sh
+docker info && docker compose version
+mkdir -p /srv
+```
+
+确认检查通过后再克隆。只在首次安装时复制示例文件。
+
+```sh
+cd /srv &&
+git clone https://github.com/jason-vr3/hls-prism.git hls-prism &&
+cd hls-prism &&
+test ! -e .env && test ! -e config/channels.conf &&
+cp .env.example .env &&
+cp config/channels.example.conf config/channels.conf
+```
+
+在项目目录用 `vi .env` 或其他编辑器设置 `RELAY_HOST` 为播放器能访问的 IP 或域名，不要带协议或端口。设置 `RELAY_PORT` 为宿主机端口，默认 8080。保存后运行以下命令。
+
+```sh
+docker compose pull &&
+docker compose up -d &&
+docker compose ps &&
+bash scripts/menu.sh --install-command
+```
+
+- **管理**　在宿主机输入 `hls-menu`。在原项目目录用 `docker compose logs --tail 50 hls-prism` 查看日志。
+- **升级**　在原目录运行 `bash scripts/menu.sh`，按 **6**，输入 `YES`。保留 `.env` 和 `./config:/app/config`。
+- **卸载**　在同一菜单按 **7**。选 **1** 保留配置，选 **2** 删除整个项目目录。
+
+### OpenWrt Docker Compose
+
+先确认 `/bin/bash` 可执行，`/usr/local/bin` 在 PATH 中。再确认 Docker 数据盘已挂载、可写且重启后仍会挂载。下例用 `/mnt/sda1`，请替换成实际挂载点。使用固件的软件包管理器准备 Bash、支持 HTTPS 的 Git、curl、CA 证书和 sha256sum。以下命令要求 Docker 正在运行，并已安装 Compose 插件。
+
+```sh
+docker info && docker compose version
+df -h /mnt/sda1
+```
+
+确认检查通过后再克隆。只在首次安装时复制示例文件。
+
+```sh
+cd /mnt/sda1 &&
+git clone https://github.com/jason-vr3/hls-prism.git hls-prism &&
+cd hls-prism &&
+test ! -e .env && test ! -e config/channels.conf &&
+cp .env.example .env &&
+cp config/channels.example.conf config/channels.conf
+```
+
+在项目目录用 `vi .env` 或其他编辑器设置 `RELAY_HOST` 为路由器的局域网 IP，不要带协议或端口。设置 `RELAY_PORT` 为宿主机端口，默认 8080。保存后运行以下命令。
+
+```sh
+docker compose pull &&
+docker compose up -d &&
+docker compose ps &&
+bash scripts/menu.sh --install-command
+```
+
+- **管理**　在宿主机输入 `hls-menu`。在原项目目录用 `docker compose logs --tail 50 hls-prism` 查看日志。
+- **升级**　在原目录运行 `bash scripts/menu.sh`，按 **6**，输入 `YES`。保留 `.env` 和 `./config:/app/config`。
+- **卸载**　在同一菜单按 **7**。选 **1** 保留配置，选 **2** 删除整个项目目录。请核对挂载点，项目应放在磁盘下的独立子目录。
+
+#### LuCI 或 docker run 创建的容器
+
+这类容器不能直接用 Compose 菜单升级或卸载。先用 `docker inspect -f '{{json .Mounts}}' hls-prism` 核对挂载，容器名按实际修改。先进入持久化磁盘上的备份目录。若 `/app/config` 未持久化，先用 `docker cp hls-prism:/app/config ./prism-config-backup` 复制到新的持久化备份目录并核对频道和用户文件。另行记录端口、环境变量和重启策略。
+
+升级时拉取 `docker pull ghcr.io/jason-vr3/hls-prism:latest`，再通过原管理工具按原参数重建容器，确保挂载回原配置。卸载时从原管理工具停止并删除对应容器。外部配置和卷需单独核对，确认没有其他服务使用后再决定是否清理。
+
+### OpenWrt 原生
+
+适用于 procd，直接运行 Linux 二进制。先检查设备架构、持久化空间及可用内存。当前安装脚本识别 x86_64/amd64、aarch64/arm64、armv7*/armhf、mipsel/mipsle。若 `uname -m` 只显示 `mips`，脚本会停止，请勿猜测字节序。
+
+```sh
+uname -m
+df -h /root
+free
+```
+
+使用固件的软件包管理器准备 Bash、Git 及其 HTTPS 支持、curl、CA 证书、sha256sum 和 pgrep。确认 `/bin/bash` 可执行。将下方 `192.168.1.1` 换成播放器可访问的路由器地址，缓存上限按设备可用内存调整。
+
+```sh
+cd /root &&
+git clone https://github.com/jason-vr3/hls-prism.git &&
+cd hls-prism &&
+RELAY_HOST=192.168.1.1 CACHE_MB=32 sh scripts/install.sh
+```
+
+- **管理**　运行 `hls-menu`。若 PATH 不含 `/usr/local/bin`，运行 `bash /root/hls-prism/scripts/menu.sh`。用 `/etc/init.d/hls-prism restart` 重启，用 `logread | grep hls-prism` 查日志。
+- **升级**　按 **6**，输入 `YES`，完成后重新打开菜单。
+- **卸载**　按 **7**，选 **1** 保留配置，选 **2** 删除整个项目目录。
 
 ## 升级与卸载
 
-* 裸机运行 `hls-menu`。历史版本如已注册 `EnvironmentFile=/opt/hls-prism/prism.env` 和 `ExecStart=/usr/local/bin/hls-prism serve`，升级沿用这套路径。用 `systemctl show hls-prism -p EnvironmentFiles -p ActiveState` 确认实际目录。无需重复安装或手动复制配置。
-* Docker 继续在原 Compose 目录运行 `bash scripts/menu.sh`，保留 `.env` 和 `./config:/app/config` 挂载。使用 LuCI 或 docker run 的用户请先确认配置已持久化，按原参数换镜像。
-* 进入菜单按 6，输入 YES，等待升级完成后刷新原订阅。
+先把需要保留的配置和用户数据备份到项目目录外。升级会短暂中断播放。当前菜单按 **6** 升级、按 **7** 卸载。没有这些选项时，使用[旧版首次升级](#旧版首次升级)中的临时菜单。
+
+- **历史裸机**　已注册 `/opt/hls-prism/prism.env` 和 `/usr/local/bin/hls-prism` 的服务沿用原路径。systemd 用 `systemctl cat hls-prism` 核对，OpenWrt 用 `grep -E 'prism.env|/hls-prism serve' /etc/init.d/hls-prism` 核对。不要自行移动配置。
+- **保留配置后重装**　新式裸机在原 `/root/hls-prism` 执行 `sh scripts/install.sh`。Compose 在原目录执行 `docker compose up -d`，再运行 `bash scripts/menu.sh --install-command`。两种方式均无需重新克隆。历史分离安装应先备份原配置，不能直接按新式路径重装。
 
 ### 旧版完整卸载
 
@@ -87,7 +189,7 @@ backend=baremetal
 
 ### 旧版首次升级
 
-以下命令也能直接打开旧版卸载入口。升级按 6 输入 YES，卸载按 7。先进入原项目目录，裸机通常为 `cd /root/hls-prism`。仅有旧版运行目录时进入 `/opt/hls-prism`。需要 Bash、curl、sha256sum、HTTPS 证书，Git 项目还需 Git。OpenWrt Docker 在原 Compose 目录执行，把第一行改为 `backend=docker`。
+以下命令也能直接打开旧版卸载入口。升级按 6 输入 YES，卸载按 7。先进入原项目目录，裸机通常为 `cd /root/hls-prism`。仅有旧版运行目录时进入 `/opt/hls-prism`。需要 Bash、curl、sha256sum、HTTPS 证书，Git 项目还需 Git。普通 Docker 和 OpenWrt Docker 均在原 Compose 目录执行，把第一行改为 `backend=docker`。
 
 ```sh
 backend=baremetal
@@ -110,7 +212,7 @@ Git 项目仅自动快进干净的 main 分支。若有本地修改，先用 `gi
 * 升级成功后保留最近 3 份由新版菜单标记成功的备份。失败的备份及旧版备份保留供人工核对。
 * 升级成功后使用 `hls-menu`，旧命令的项目软链接将被移除。
 
-### 裸机启动失败
+### Ubuntu / Debian 裸机启动失败
 
 执行 `journalctl -u hls-prism -n 20 --no-pager`。若提示 `unknown port`，检查服务实际引用的 prism.env。旧安装脚本可能把粘贴的下一条命令作为端口读入。请先备份该文件，再将 RELAY_PORT 改为有效端口（如 8080），LISTEN_ADDR 对应改为 `:8080`。执行 `systemctl restart hls-prism`，用 `curl -fsS http://127.0.0.1:19090/healthz` 验证。
 

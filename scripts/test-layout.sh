@@ -29,14 +29,14 @@ cat > "$project/hls-prism" <<'EOF'
 #!/bin/sh
 case $1 in
   import) exec "$FIXTURE/importer" "$@" ;;
-  version) echo "hls-prism v2.3.1" ;;
-  stats) echo '{"channels":1}' ;;
+  version) echo "hls-prism v2.3.2" ;;
+  stats) if [ "$2" = --menu ]; then [ -z "$NO_STATS" ] || exit 1; echo "5 3 2 32.6 128"; exit; fi; echo '{"channels":1}' ;;
 esac
 EOF
 chmod +x "$work/bin/"* "$project/hls-prism" "$project/scripts/menu.sh"
 cp "$project/scripts/menu.sh" "$work/release/"
 cp "$project/hls-prism" "$work/release/hls-prism-linux-amd64"
-echo v2.3.1 > "$work/release/version.txt"
+echo v2.3.2 > "$work/release/version.txt"
 (cd "$work/release" && sha256sum menu.sh hls-prism-* version.txt > checksums.txt)
 git init -q -b main "$project"
 git -C "$project" add scripts go.mod
@@ -45,7 +45,7 @@ git clone -q "$project" "$work/upstream"
 echo updated > "$work/upstream/updated"
 git -C "$work/upstream" add updated
 git -C "$work/upstream" -c user.name=test -c user.email=test@example.org commit -qm release
-git -C "$work/upstream" tag v2.3.1
+git -C "$work/upstream" tag v2.3.2
 for invalid in 'hls-menu # menu' 0 65536 19090; do
   if RELAY_PORT="$invalid" sh "$project/scripts/install.sh" </dev/null; then exit 1; fi
   test ! -e "$project/prism.env"
@@ -56,6 +56,17 @@ grep -qx 'LISTEN_ADDR=:8080' "$project/prism.env"
 [[ $work/bin/hls-prism -ef $project/hls-prism && $work/bin/hls-menu -ef $project/scripts/menu.sh ]]
 [[ ! -e $project/menu.sh ]]
 echo keep > "$project/config/tokens/main.txt"
+printf '0' | "$work/bin/hls-menu" > "$work/log"
+grep -q '频道数量：5.*用户数量：3.*在线人数：2' "$work/log"
+grep -q '内存缓存：32.6 / 128 MB' "$work/log"
+grep -q '主用户订阅地址：main' "$work/log"
+grep -q '/keep/playlist.m3u' "$work/log"
+printf '0' | NO_STATS=1 "$work/bin/hls-menu" > "$work/log"
+grep -q '统计不可用' "$work/log"
+printf '#!/bin/sh\nexit 1\n' > "$work/bin/systemctl"
+printf '0' | "$work/bin/hls-menu" > "$work/log"
+grep -q '已停止' "$work/log"
+printf '#!/bin/sh\nexit 0\n' > "$work/bin/systemctl"
 printf '6YES\n' | "$work/bin/hls-menu" > "$work/log"
 test -f "$project/updated"
 grep -qx keep "$project/config/tokens/main.txt"

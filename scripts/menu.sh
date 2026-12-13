@@ -1126,16 +1126,22 @@ main_menu() {
   local IFACE rx_prev=0 tx_prev=0 rx_cur=0 tx_cur=0 rx_mbps="0.00" tx_mbps="0.00"
   IFACE="$(ip route 2>/dev/null | awk '/default/{print $5; exit}')"
   [ -z "$IFACE" ] && IFACE="eth0"
-  read -r rx_prev tx_prev < <(read_iface_bytes "$IFACE")
-  [ -z "${rx_prev:-}" ] && rx_prev=0; [ -z "${tx_prev:-}" ] && tx_prev=0
+  local now prev="" mode summary channels users viewers used limit
+  mode="Baremetal / systemd"
+  [[ -d /run/systemd/system ]] || mode="Baremetal / init.d"
+  [[ $BACKEND == docker ]] && mode="Docker / Compose"
 
   while true; do
-    read -r rx_cur tx_cur < <(read_iface_bytes "$IFACE")
-    [ -z "${rx_cur:-}" ] && rx_cur=$rx_prev; [ -z "${tx_cur:-}" ] && tx_cur=$tx_prev
-    rx_mbps=$(awk -v a="$rx_cur" -v b="$rx_prev" 'BEGIN{v=(a-b)*8/2/1000000; printf "%.2f", (v<0?0:v)}')
-    tx_mbps=$(awk -v a="$tx_cur" -v b="$tx_prev" 'BEGIN{v=(a-b)*8/2/1000000; printf "%.2f", (v<0?0:v)}')
-    rx_prev=$rx_cur; tx_prev=$tx_cur
-
+    read -r now _ < /proc/uptime
+    rx_mbps=-- tx_mbps=--
+    if read -r rx_cur tx_cur < <(read_iface_bytes "$IFACE"); then
+      if [[ -n $prev ]]; then
+        read -r rx_mbps tx_mbps < <(awk -v t="$now" -v p="$prev" -v r="$rx_cur" -v a="$rx_prev" -v x="$tx_cur" -v b="$tx_prev" '
+          BEGIN { if(t<=p || r<a || x<b) print "-- --"
+                  else printf "%.2f %.2f\n", (r-a)*8e-6/(t-p), (x-b)*8e-6/(t-p) }')
+      fi
+      prev=$now rx_prev=$rx_cur tx_prev=$tx_cur
+    fi
     local load1 mem_info cpu_line st_txt hp T
     load1=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "-")
     if [ "$HAS_FREE" = 1 ]; then
@@ -1150,20 +1156,35 @@ main_menu() {
     else
       cpu_line="  负载: $load1  ·  内存: $mem_info"
     fi
-    if svc_running; then st_txt="${C_GREEN}运行中${C_RESET}"; else st_txt="${C_RED}已停止${C_RESET}"; fi
+    channels=-- users=-- viewers=-- used=-- limit=$CACHE_MB
+    if svc_running; then
+      if summary=$(prism_cli stats --menu 2>/dev/null) &&
+         [[ $summary =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9.]+\ [0-9]+$ ]]; then
+        read -r channels users viewers used limit <<< "$summary"
+        st_txt="${C_GREEN}● 正常运行${C_RESET}"
+      else
+        st_txt="● 运行中（统计不可用）"
+      fi
+    else
+      st_txt="${C_RED}● 已停止${C_RESET}"
+    fi
     hp=$(host_port_str)
     T=$(main_token)
 
     clear
-    echo -e "${C_BOLD}HLS-Prism 2.3.1 · hls-menu${C_RESET}  $st_txt  $BACKEND  $hp"
-    echo "配置目录 $CONFIG_DIR"
-    printf "%s  缓存 %s MB\n" "$cpu_line" "$CACHE_MB"
-    printf "网卡 ↓ %s Mbps  ↑ %s Mbps\n" "$rx_mbps" "$tx_mbps"
-    printf '\n  %s\n' '──────────────────────────────'
+    echo -e "${C_BOLD}━━━━ HLS-Prism v2.3.2 · hls-menu ━━━━${C_RESET}"
+    echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
+    echo " 安装方式：$mode"
+    echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"
+    echo " 内存缓存：$used / $limit MB"
+    echo " 实时下载：$rx_mbps Mbps    实时上传：$tx_mbps Mbps（$IFACE）"
+    echo "$cpu_line"
+    echo " 配置目录：$CONFIG_DIR"
+    echo " ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     printf '  %s\n' '1) 状态监控' '2) 频道管理' '3) 用户管理' '4) 服务设置' \
       '5) 清晰度与订阅' '6) 升级软件' '7) 卸载软件' '8) 备份与恢复' '0) 退出'
     echo "  ──────────────────────────────"
-    if [[ -n $T ]]; then printf 'main  http://%s/%s/playlist.m3u\n' "$hp" "$T"; fi
+    if [[ -n $T ]]; then printf ' 主用户订阅地址：main\nhttp://%s/%s/playlist.m3u\n' "$hp" "$T"; else echo " 主用户订阅地址：main 未配置"; fi
     echo "按数字选择 · 每 2 秒刷新"
 
     opt=""

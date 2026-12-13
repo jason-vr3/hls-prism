@@ -24,7 +24,7 @@ import (
 	"github.com/jason-vr3/hls-prism/internal/stats"
 )
 
-var version = "v2.3.1"
+var version = "v2.3.2"
 
 func envOr(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -373,6 +373,7 @@ func cmdStats(args []string) {
 	fs := flag.NewFlagSet("stats", flag.ExitOnError)
 	admin := fs.String("admin", envOr("ADMIN_ADDR", "127.0.0.1:19090"), "Admin address")
 	asJSON := fs.Bool("json", false, "Output raw JSON")
+	menu := fs.Bool("menu", false, "Print channel, user, viewer and cache counters for hls-menu")
 	_ = fs.Parse(args)
 
 	c := &http.Client{Timeout: 3 * time.Second}
@@ -397,7 +398,21 @@ func cmdStats(args []string) {
 		Playback  map[string]int64 `json:"playback"`
 	}
 	if err := json.Unmarshal(body, &data); err != nil {
+		if *menu {
+			os.Exit(1)
+		}
 		fmt.Println(string(body))
+		return
+	}
+	if *menu {
+		if resp.StatusCode != http.StatusOK || data.Stats.StartedAt == "" {
+			os.Exit(1)
+		}
+		viewers := 0
+		for _, token := range data.Stats.Tokens {
+			viewers += token.Viewers
+		}
+		fmt.Printf("%d %d %d %.1f %.0f\n", data.Channels, data.Tokens, viewers, data.Cache.UsedMB, data.Cache.MaxMB)
 		return
 	}
 

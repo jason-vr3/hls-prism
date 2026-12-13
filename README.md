@@ -4,6 +4,8 @@
 
 把你有权访问的标准 HLS（RFC 8216）直播源通过自有节点中转，支持**按清晰度动态拆分**（按源站档位提供 480p、720p 和 1080p）、**每用户独立 Token 鉴权**、**内存微缓存多人共享回源**，以及 **TiviMate / APTV 在线 M3U 订阅**。
 
+主菜单每 2 秒刷新。在线人数按近 5 分钟活跃的用户与 IP 组合统计，下载与上传为宿主机默认网卡总速率。主用户订阅地址包含密钥，分享截图前请遮挡。
+
 ## 核心特性
 
 - **0 秒真按需，极度省流量**：纯请求驱动代理，没人看时 0 CPU、0 回源流量；换台或关播放器当秒停止回源，无后台空转浪费。
@@ -75,7 +77,7 @@ backend=baremetal
   set -eu
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
-  url=https://github.com/jason-vr3/hls-prism/releases/download/v2.3.1
+  url=https://github.com/jason-vr3/hls-prism/releases/download/v2.3.2
   curl -fsSL "$url/menu.sh" -o "$work/menu.sh"
   curl -fsSL "$url/checksums.txt" -o "$work/checksums.txt"
   (cd "$work" && grep '  menu.sh$' checksums.txt | sha256sum -c -)

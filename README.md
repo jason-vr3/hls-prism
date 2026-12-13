@@ -86,9 +86,10 @@ backend=baremetal
 针对旧版独立菜单，升级后可在原 Git 项目执行 `bash scripts/menu.sh`，按 8 并输入 `LINK`。仅在两个菜单内容一致且配置无冲突时，将旧 menu.sh 改为指向项目 scripts/menu.sh 的链接。以后请保留该项目。若要解除关联，先在服务目录执行 `cp -L menu.sh menu.sh.copy && mv menu.sh.copy menu.sh`。保留独立菜单时无需执行此步骤。
 
 * 裸机支持官方 systemd / procd 安装。程序按 CPU 架构下载并校验，服务定义与环境文件沿用原值。旧版等待片参数仅作启动兼容。
-* Docker 支持官方 Compose V2 或 docker-compose V1、运行中的 `hls-prism` 服务、默认 GHCR latest 镜像和 `./config:/app/config` 挂载。菜单拉取正式版本镜像并重建该服务。原 Compose 文件保留，旧文件如需流畅模式，请把 LOADING_MODE 那一行改为 `- PLAYBACK_MODE=${PLAYBACK_MODE:-balanced}`，再在 .env 设置 PLAYBACK_MODE=smooth 并重建。LuCI 或 docker run 创建的独立容器需先核对挂载、端口和环境变量，再按原方式换镜像。配置仅存在容器内时，先导出 /app/config。
+* Docker 支持官方 Compose V2 或 docker-compose V1、运行中的 `hls-prism` 服务、默认 GHCR latest 镜像和 `./config:/app/config` 挂载。菜单拉取正式版本镜像并重建该服务。Git 快进会更新受版本控制的 Compose 模板，保留 .env。若旧模板使用 LOADING_MODE，首次升级后再执行一次 `docker compose up -d hls-prism` 以应用新模板。LuCI 或 docker run 创建的独立容器需先核对挂载、端口和环境变量，再按原方式换镜像。配置仅存在容器内时，先导出 /app/config。
 * 升级前会在安装目录或 Compose 目录创建私有 `.prism-backup.*`，包含配置和旧菜单，裸机还包含旧程序。Docker 保留本机镜像标签 `hls-prism:rollback`，下次升级会更新该标签。重启、健康检查或版本核对失败时自动尝试回滚。备份包含凭据，请妥善保管。确认稳定后可清理过期备份。
-* 第 7 项输入 `DELETE` 才会卸载。裸机移除服务、主程序和菜单，Docker 仅停止并删除目标服务容器。配置、Token、环境文件、备份和 Docker 镜像保留。恢复时裸机按原目录重新安装，Docker 在原目录执行 `docker compose up -d hls-prism`。
+* 升级成功后保留最近 3 份由新版菜单标记成功的备份。失败的备份及旧版备份保留供人工核对。
+* 第 7 项输入 `DELETE` 才会卸载。裸机移除服务、主程序、关联快捷命令和旧版独立菜单，保留项目脚本。Docker 仅停止并删除目标服务容器。配置、Token、环境文件、备份和 Docker 镜像保留。恢复时裸机按原目录重新安装，旧版分离目录请显式指定原 `INSTALL_DIR`，Docker 在原目录执行 `docker compose up -d hls-prism`。
 
 ## 频道配置（`config/channels.conf`）
 

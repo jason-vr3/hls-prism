@@ -1,10 +1,12 @@
-FROM golang:1.23-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.23-alpine AS builder
 WORKDIR /src
 COPY go.mod ./
 COPY cmd ./cmd
 COPY internal ./internal
-ARG VERSION=v2.2.0
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/hls-prism ./cmd/hls-prism
+ARG VERSION=v2.2.1
+ARG TARGETARCH
+ARG TARGETVARIANT
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=$TARGETARCH GOARM=${TARGETVARIANT#v} go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/hls-prism ./cmd/hls-prism
 
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates tzdata

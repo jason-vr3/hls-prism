@@ -19,6 +19,7 @@ jobs:
         with:
           go-version: "1.23"
       - run: bash scripts/verify.sh
+      - run: bash scripts/test-layout.sh
 
   docker:
     needs: verify
@@ -84,4 +85,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          body: |
+            v2.2.1 支持原目录安装、旧版服务路径识别、Git 快进同步和双目录菜单关联。
+            升级前请从原项目目录使用新版临时菜单，检查实际配置路径。
+            [裸机和 OpenWrt Docker 升级说明](https://github.com/jason-vr3/hls-prism/blob/v2.2.1/README.md#旧版首次升级)
           files: dist/*

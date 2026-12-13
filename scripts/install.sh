@@ -4,11 +4,14 @@
 # 特性：单二进制零依赖，不装 nginx/ffmpeg/python，不覆盖已有频道和 token 配置。
 set -eu
 
-INSTALL_DIR="${INSTALL_DIR:-/opt/hls-prism}"
-BIN_PATH="/usr/local/bin/hls-prism"
 REPO="${PRISM_REPO:-jason-vr3/hls-prism}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd -P)"
+INSTALL_DIR="${INSTALL_DIR:-$ROOT_DIR}"
+case "$INSTALL_DIR" in
+  /|*/../*|*/..|*[!a-zA-Z0-9_./-]*|[!/]*) echo "请使用独立的绝对安装路径"; exit 1 ;;
+esac
+BIN_PATH="$INSTALL_DIR/hls-prism"
 
 if [ "$(id -u)" != "0" ]; then
   echo "请使用 root 权限运行：sudo sh $0"
@@ -34,11 +37,25 @@ elif [ -f /etc/openwrt_release ] || [ -x /etc/init.d/rcS ] || command -v procd >
 fi
 
 echo "== 1/4 准备 hls-prism 二进制 ($ARCH, $INIT_SYS) =="
-if [ -x "$BIN_PATH" ] && [ -f "$INSTALL_DIR/prism.env" ]; then
+if [ -e /etc/systemd/system/hls-prism.service ] || [ -e /etc/init.d/hls-prism ] ||
+   [ -e /usr/local/bin/hls-prism ] || [ -L /usr/local/bin/hls-prism ] ||
+   [ -e /usr/local/bin/hls-prism-menu ] || [ -L /usr/local/bin/hls-prism-menu ]; then
   echo "检测到已有安装，请使用新版菜单第 6 项升级。旧版迁移见 README。"
   exit 1
 fi
-mkdir -p "$(dirname "$BIN_PATH")" "$INSTALL_DIR/config/tokens"
+if [ "$INIT_SYS" = unknown ]; then
+  echo "需要 systemd 或 OpenWrt procd，已停止安装"; exit 1
+fi
+if [ "$INSTALL_DIR" = "$ROOT_DIR" ] && [ -d "$ROOT_DIR/.git" ] &&
+   command -v git >/dev/null && ! git -C "$ROOT_DIR" diff --quiet -- scripts/menu.sh; then
+  echo "菜单存在本地修改，请先核对"; exit 1
+fi
+if [ -f "$ROOT_DIR/.env" ] && [ -f "$ROOT_DIR/docker-compose.yml" ] && [ ! -f "$INSTALL_DIR/prism.env" ]; then
+  echo "检测到 Compose 配置，请核实部署方式，避免共用同一配置目录"; exit 1
+fi
+mkdir -p /usr/local/bin "$INSTALL_DIR/scripts" "$INSTALL_DIR/config/tokens"
+INSTALL_DIR=$(cd "$INSTALL_DIR" && pwd -P)
+BIN_PATH="$INSTALL_DIR/hls-prism"
 staged=$(mktemp "$BIN_PATH.new.XXXXXX")
 trap 'rm -f "$staged" "$staged.sha256"' EXIT
 
@@ -71,7 +88,7 @@ chmod 755 "$staged"
 mv -f "$staged" "$BIN_PATH"
 
 echo "== 2/4 初始化配置目录 ($INSTALL_DIR) =="
-if [ -f "$ROOT_DIR/config/channels.example.conf" ]; then
+if [ "$ROOT_DIR" != "$INSTALL_DIR" ] && [ -f "$ROOT_DIR/config/channels.example.conf" ]; then
   cp "$ROOT_DIR/config/channels.example.conf" "$INSTALL_DIR/config/channels.example.conf"
 fi
 if [ ! -f "$INSTALL_DIR/config/channels.conf" ]; then
@@ -85,9 +102,12 @@ else
 fi
 
 if [ -f "$ROOT_DIR/scripts/menu.sh" ]; then
-  cp "$ROOT_DIR/scripts/menu.sh" "$INSTALL_DIR/menu.sh"
-  chmod 755 "$INSTALL_DIR/menu.sh"
-  ln -sf "$INSTALL_DIR/menu.sh" /usr/local/bin/hls-prism-menu
+  if [ "$ROOT_DIR" != "$INSTALL_DIR" ]; then
+    cp "$ROOT_DIR/scripts/menu.sh" "$INSTALL_DIR/scripts/menu.sh"
+  fi
+  chmod 755 "$INSTALL_DIR/scripts/menu.sh"
+  ln -s "$INSTALL_DIR/scripts/menu.sh" /usr/local/bin/hls-prism-menu
+  ln -s "$BIN_PATH" /usr/local/bin/hls-prism
 fi
 
 echo "== 3/4 端口与公网地址配置 =="
@@ -186,7 +206,7 @@ fi
 echo ""
 echo "安装完成！"
 echo "  频道配置：$INSTALL_DIR/config/channels.conf（改完 3 秒内自动热重载）"
-echo "  管理菜单：bash $INSTALL_DIR/menu.sh  或直接输入  hls-prism-menu"
+echo "  管理菜单：bash $INSTALL_DIR/scripts/menu.sh  或直接输入  hls-prism-menu"
 echo ""
 CONFIG_DIR="$INSTALL_DIR/config" RELAY_HOST="${RELAY_HOST:-127.0.0.1}" RELAY_PORT="${RELAY_PORT:-8080}" \
   "$BIN_PATH" token list 2>/dev/null | head -20 || true

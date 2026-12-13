@@ -46,13 +46,24 @@ hls-prism-menu                            # 进入交互式管理菜单
 
 ---
 
-## 升级与卸载（v2.2.0 起）
+## v2.2.1 安装、升级与卸载
+
+**已有安装请先确认当前服务路径，直接使用下方升级步骤。** 全新裸机安装默认使用执行安装脚本的项目根目录。请将项目放在长期保留、仅管理员可写的位置，例如 `/root/hls-prism`。程序 `hls-prism`、`prism.env`、`config/` 和 `scripts/menu.sh` 位于同一目录，`/usr/local/bin/` 下的程序和菜单命令均为软链接。删除或移动项目会导致服务重启失败。安装到自定义目录可执行 `sudo INSTALL_DIR=/srv/hls-prism sh scripts/install.sh`。
+
+| 当前部署 | 升级入口和实际位置 |
+|---|---|
+| 项目目录裸机 | 在原项目目录执行 `bash scripts/menu.sh` 或使用 `hls-prism-menu`。沿用注册服务的程序路径和配置。 |
+| 旧版独立目录裸机 | 继续使用原先的 `prism.env` 与程序，例如 `/opt/hls-prism` 和 `/usr/local/bin/hls-prism`。只有运行目录时可直接在该目录升级。 |
+| 源码和服务分开 | 从源码目录发起升级可同时快进 Git 源码和升级运行程序。服务配置以 systemd 的 EnvironmentFile 或 procd 引用为准。两份 prism.env 冲突时停止，请核对实际使用的文件。 |
+| OpenWrt Docker Compose | 进入原 Compose 目录，保留 .env、端口及挂载的 config。可位于 SSD、U 盘等自定义目录。 |
+
+systemd 可执行 `systemctl show hls-prism -p EnvironmentFiles -p ActiveState` 确认目录。Docker 可执行 `docker inspect -f '{{range .Mounts}}{{println .Source .Destination}}{{end}}' hls-prism` 核对 /app/config 对应的宿主路径。手工运行的二进制、自定义服务或 LuCI 独立容器需要按原方式维护。
 
 裸机运行 `hls-prism-menu`，Docker 在原 Compose 目录运行 `bash scripts/menu.sh`。第 6 项输入 `YES` 升级到最新正式版，播放会短暂中断。保持原公网地址、端口、频道和用户 Token 即可继续使用原订阅。完成后重新打开菜单，在播放器中刷新订阅并重新开台。
 
 ### 旧版首次升级
 
-需要 Bash、curl、sha256sum 和可用的 HTTPS 证书。先确认有足够空间保存下载文件与备份。以 root 在裸机执行下面的命令。OpenWrt Docker 用户先进入原项目目录（含 `docker-compose.yml`、`scripts/` 和 `config/`），将第一行改为 `backend=docker`。临时菜单打开后按 6，再输入 YES。
+**包括 v2.2.0 用户**，第一次请使用以下临时菜单。先进入原项目目录（例如 `cd /root/hls-prism`），只有独立运行目录时进入该目录。需要 Bash、curl、sha256sum、HTTPS 证书，Git 项目还需 Git。以 root 操作裸机。OpenWrt Docker 用户进入原 Compose 目录后将第一行改为 `backend=docker`。核对菜单显示的配置目录，按 6，输入 YES。完成后运行 `hls-prism version` 或 `docker exec hls-prism hls-prism version`，刷新原订阅并试播。
 
 ```sh
 backend=baremetal
@@ -60,7 +71,7 @@ backend=baremetal
   set -eu
   work=$(mktemp -d)
   trap 'rm -rf "$work"' EXIT
-  url=https://github.com/jason-vr3/hls-prism/releases/download/v2.2.0
+  url=https://github.com/jason-vr3/hls-prism/releases/download/v2.2.1
   curl -fsSL "$url/menu.sh" -o "$work/menu.sh"
   curl -fsSL "$url/checksums.txt" -o "$work/checksums.txt"
   (cd "$work" && grep '  menu.sh$' checksums.txt | sha256sum -c -)
@@ -68,7 +79,13 @@ backend=baremetal
 )
 ```
 
-* 裸机支持官方 systemd / procd 安装。使用自定义目录时先导出原 `INSTALL_DIR`。程序按 CPU 架构下载并校验，服务定义与环境文件沿用原值。旧版等待片参数仅作启动兼容。
+### 双目录与本地修改
+
+从原 Git 项目升级时，仅支持干净的 main 分支和官方发布标签的快进更新。若检测到本地修改，请先执行 `git status --short`、`git diff` 核对并另存自定义内容。菜单不会强制重置。升级不会迁移或合并两份频道和用户数据。非 Git 目录只更新运行文件和菜单。
+
+针对旧版独立菜单，升级后可在原 Git 项目执行 `bash scripts/menu.sh`，按 8 并输入 `LINK`。仅在两个菜单内容一致且配置无冲突时，将旧 menu.sh 改为指向项目 scripts/menu.sh 的链接。以后请保留该项目。若要解除关联，先在服务目录执行 `cp -L menu.sh menu.sh.copy && mv menu.sh.copy menu.sh`。保留独立菜单时无需执行此步骤。
+
+* 裸机支持官方 systemd / procd 安装。程序按 CPU 架构下载并校验，服务定义与环境文件沿用原值。旧版等待片参数仅作启动兼容。
 * Docker 支持官方 Compose V2 或 docker-compose V1、运行中的 `hls-prism` 服务、默认 GHCR latest 镜像和 `./config:/app/config` 挂载。菜单拉取正式版本镜像并重建该服务。原 Compose 文件保留，旧文件如需流畅模式，请把 LOADING_MODE 那一行改为 `- PLAYBACK_MODE=${PLAYBACK_MODE:-balanced}`，再在 .env 设置 PLAYBACK_MODE=smooth 并重建。LuCI 或 docker run 创建的独立容器需先核对挂载、端口和环境变量，再按原方式换镜像。配置仅存在容器内时，先导出 /app/config。
 * 升级前会在安装目录或 Compose 目录创建私有 `.prism-backup.*`，包含配置和旧菜单，裸机还包含旧程序。Docker 保留本机镜像标签 `hls-prism:rollback`，下次升级会更新该标签。重启、健康检查或版本核对失败时自动尝试回滚。备份包含凭据，请妥善保管。确认稳定后可清理过期备份。
 * 第 7 项输入 `DELETE` 才会卸载。裸机移除服务、主程序和菜单，Docker 仅停止并删除目标服务容器。配置、Token、环境文件、备份和 Docker 镜像保留。恢复时裸机按原目录重新安装，Docker 在原目录执行 `docker compose up -d hls-prism`。

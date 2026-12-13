@@ -192,6 +192,7 @@ import_channels() (
   local kind=$1 address name group line file mode answer work
   work=$(mktemp -d "$CONFIG_DIR/.import.XXXXXX")
   trap 'rm -rf -- "$work"' EXIT
+  menu_header "频道管理 / 导入频道"
   case $kind in
     2)
       read -rp "直播源 HTTP(S) 地址: " address
@@ -219,7 +220,9 @@ import_channels() (
       curl -fsSL --proto '=http,https' --proto-redir '=http,https' --max-time 25 --max-filesize 4194304 "$address" -o "$work/input"
       ;;
   esac
-  read -rp "1 追加去重  2 合并更新  3 覆盖全部  0 取消 [1]: " mode
+  menu_header "频道管理 / 导入方式"
+  printf '  %s\n' '1) 追加去重' '2) 合并更新' '3) 覆盖全部' '0) 取消'
+  read -rp "请选择 [默认 1]: " mode
   case $mode in
     1|"") mode=append ;;
     2) mode=merge ;;
@@ -338,16 +341,13 @@ list_endpoints() {
 }
 
 menu_header() {
-  clear
-  echo -e "${C_BOLD}${C_CYAN}┌──────────────────────────────────────────┐${C_RESET}"
-  printf "${C_BOLD}${C_CYAN}│ %-40s │${C_RESET}\n" "$1"
-  echo -e "${C_BOLD}${C_CYAN}└──────────────────────────────────────────┘${C_RESET}"
-  echo ""
+  status_panel
+  echo -e "${C_BOLD}${C_CYAN}  $1${C_RESET}"
 }
 
 # ---------- 1. 状态与监控 ----------
 show_status() {
-  clear
+  status_panel
   echo -e "${C_BOLD}====== 状态总览 ($BACKEND) ======${C_RESET}"
   echo ""
   printf "服务状态: "
@@ -367,7 +367,7 @@ show_status() {
 }
 
 show_bandwidth() {
-  clear
+  status_panel
   echo -e "${C_BOLD}====== 实时网卡带宽 ======${C_RESET}"
   echo "按 Ctrl+C 返回菜单，不会退出整个程序"
   echo ""
@@ -395,7 +395,7 @@ show_bandwidth() {
 }
 
 show_logs() {
-  clear
+  status_panel
   echo -e "${C_BOLD}====== 最近服务日志 (30 行) ======${C_RESET}"
   if [ "$BACKEND" = docker ]; then
     docker logs --tail 30 "$CONTAINER" 2>&1 || fail "无日志"
@@ -409,7 +409,7 @@ show_logs() {
 
 # ---------- 2. 频道管理 ----------
 show_channels() {
-  clear
+  status_panel
   echo -e "${C_BOLD}====== 当前频道列表 ($CHANNELS_CONF) ======${C_RESET}"
   echo ""
   if [ ! -f "$CHANNELS_CONF" ]; then
@@ -425,7 +425,7 @@ show_channels() {
 }
 
 test_upstream() {
-  clear
+  status_panel
   echo -e "${C_BOLD}====== 测试上游源站连通性 ======${C_RESET}"
   echo ""
   [ -f "$CHANNELS_CONF" ] || { fail "未找到 $CHANNELS_CONF"; pause; return; }
@@ -444,7 +444,7 @@ test_upstream() {
 }
 
 test_downstream() {
-  clear
+  status_panel
   echo -e "${C_BOLD}====== 测试下游 480p / 720p / 1080p 播放链路 (端口 $RELAY_PORT) ======${C_RESET}"
   echo ""
   local T
@@ -475,14 +475,14 @@ edit_channels() {
 
 # ---------- 3. Token 管理 ----------
 list_tokens_menu() {
-  clear
+  status_panel
   echo -e "${C_BOLD}====== 所有用户和链接 ======${C_RESET}"
   prism_cli token list
   pause
 }
 
 add_token_menu() {
-  clear
+  status_panel
   echo -e "${C_BOLD}====== 新增用户 ======${C_RESET}"
   echo "支持字母、数字、中文、下划线和短横线（不含空格和 /），例如: 手机、朋友A、tv"
   echo ""
@@ -498,7 +498,7 @@ add_token_menu() {
 }
 
 remove_token_menu() {
-  clear
+  status_panel
   echo -e "${C_BOLD}====== 删除用户 (立刻热失效，不断其他人) ======${C_RESET}"
   echo "现有用户:"
   ls "$TOKEN_DIR"/*.txt 2>/dev/null | xargs -r -n1 basename -s .txt 2>/dev/null || ls "$TOKEN_DIR" 2>/dev/null | sed 's/\.txt$//'
@@ -514,7 +514,7 @@ remove_token_menu() {
 }
 
 rotate_token_menu() {
-  clear
+  status_panel
   echo -e "${C_BOLD}====== 轮换 / 自定义用户 Token ======${C_RESET}"
   ls "$TOKEN_DIR"/*.txt 2>/dev/null | xargs -r -n1 basename -s .txt 2>/dev/null || ls "$TOKEN_DIR" 2>/dev/null | sed 's/\.txt$//'
   echo ""
@@ -538,7 +538,7 @@ rotate_token_menu() {
 }
 
 gen_m3u_menu() {
-  clear
+  status_panel
   echo -e "${C_BOLD}====== 生成 M3U 频道清单 & 在线订阅 ======${C_RESET}"
   ls "$TOKEN_DIR"/*.txt 2>/dev/null | xargs -r -n1 basename -s .txt 2>/dev/null || ls "$TOKEN_DIR" 2>/dev/null | sed 's/\.txt$//'
   echo ""
@@ -563,13 +563,13 @@ gen_m3u_menu() {
 
 # ---------- 4. 服务管理 ----------
 reload_menu() {
-  clear
+  status_panel
   if prism_cli reload; then ok "已热重载配置和 Token（零中断）"; else fail "热重载失败"; fi
   pause
 }
 
 restart_service_menu() {
-  clear
+  status_panel
   info "正在重启 hls-prism..."
   svc_restart
   sleep 2
@@ -578,7 +578,7 @@ restart_service_menu() {
 }
 
 change_port_menu() {
-  clear
+  status_panel
   echo -e "${C_BOLD}====== 改对外端口 ======${C_RESET}"
   echo "当前端口: $RELAY_PORT"
   echo ""
@@ -623,7 +623,7 @@ change_port_menu() {
 }
 
 change_cache_menu() {
-  clear
+  status_panel
   echo -e "${C_BOLD}====== 改内存微缓存上限 ======${C_RESET}"
   echo "当前上限: ${CACHE_MB} MB（全在内存，零硬盘写入）"
   echo "建议：路由器 32-64 MB，VPS 64-256 MB"
@@ -665,7 +665,8 @@ profiles_menu() {
     fail "用户不存在"; pause; return
   fi
   file="$TOKEN_DIR/$user.profiles"
-  echo "1) 1080p    2) 720p    3) 480p    0) 恢复频道默认"
+  menu_header "清晰度与订阅 / $user"
+  printf '  %s\n' '1) 1080p' '2) 720p' '3) 480p' '0) 恢复频道默认'
   read -rp "多选用逗号分隔，如 2,3。回车仅查看链接: " choice || return
   case "$choice" in
     "") ;;
@@ -722,9 +723,8 @@ submenu_status() {
 submenu_channel() {
   while true; do
     menu_header "频道管理"
-    echo "  1 查看频道    2 单频道添加    3 批量粘贴"
-    echo "  4 本地文件    5 远程订阅      6 编辑或删除"
-    echo "  7 测试上游    8 测试播放      0 返回"
+    printf '  %s\n' '1) 查看频道' '2) 单频道添加' '3) 批量粘贴' '4) 本地文件' \
+      '5) 远程订阅' '6) 编辑或删除' '7) 测试上游' '8) 测试播放' '0) 返回主菜单'
     read -rp "请选择 [0-8]: " o || return
     case "$o" in
       1) show_channels ;;
@@ -792,10 +792,13 @@ backup_menu() (
   base=$(dirname "$CONFIG_DIR")
   [[ -d $TOKEN_DIR && ! -L $TOKEN_DIR && ! -L $CONFIG_DIR && -f $CHANNELS_CONF ]] ||
     { fail "请确认频道文件和用户目录"; exit 1; }
-  read -rp "1 备份频道和用户  2 恢复频道和用户  0 返回: " choice
+  menu_header "备份与恢复"
+  printf '  %s\n' '1) 备份频道和用户' '2) 恢复频道和用户' '0) 返回主菜单'
+  read -rp "请选择 [0-2]: " choice
   case $choice in
     1) ;;
     2)
+      menu_header "备份与恢复 / 选择备份"
       local snapshots=()
       for item in "$base"/.prism-snapshot.?????? "$base"/.prism-backup.??????; do
         [[ -f $item/config/channels.conf && -d $item/config/tokens && ! -L $item ]] || continue
@@ -855,6 +858,7 @@ install_shortcut() {
 
 uninstall_menu() {
   local choice
+  menu_header "卸载软件"
   echo "  1) 卸载服务，保留项目、配置和用户"
   echo "  2) 彻底卸载，删除整个项目目录及用户数据"
   echo "  0) 返回"
@@ -1112,6 +1116,7 @@ maintain_prism() (
 )
 
 maintenance_menu() {
+  [[ $1 != upgrade ]] || menu_header "升级软件"
   maintain_prism "$1"
   case $? in
     0) exit 0 ;;
@@ -1122,65 +1127,70 @@ maintenance_menu() {
 }
 
 # ---------- 实时主菜单 ----------
-main_menu() {
-  local IFACE rx_prev=0 tx_prev=0 rx_cur=0 tx_cur=0 rx_mbps="0.00" tx_mbps="0.00"
-  IFACE="$(ip route 2>/dev/null | awk '/default/{print $5; exit}')"
-  [ -z "$IFACE" ] && IFACE="eth0"
-  local now prev="" mode summary channels users viewers used limit
+# Keep interface samples across screens, even during direct --uninstall.
+IFACE=$(ip route 2>/dev/null | awk '/default/{print $5; exit}')
+IFACE=${IFACE:-eth0}
+prev="" rx_prev=0 tx_prev=0
+status_panel() {
+  local now rx_cur tx_cur rx_mbps tx_mbps mode summary channels users viewers used limit
   mode="Baremetal / systemd"
   [[ -d /run/systemd/system ]] || mode="Baremetal / init.d"
   [[ $BACKEND == docker ]] && mode="Docker / Compose"
+  read -r now _ < /proc/uptime
+  rx_mbps=-- tx_mbps=--
+  if read -r rx_cur tx_cur < <(read_iface_bytes "$IFACE"); then
+    if [[ -n $prev ]]; then
+      read -r rx_mbps tx_mbps < <(awk -v t="$now" -v p="$prev" -v r="$rx_cur" -v a="$rx_prev" -v x="$tx_cur" -v b="$tx_prev" '
+        BEGIN { if(t<=p || r<a || x<b) print "-- --"
+                else printf "%.2f %.2f\n", (r-a)*8e-6/(t-p), (x-b)*8e-6/(t-p) }')
+    fi
+    prev=$now rx_prev=$rx_cur tx_prev=$tx_cur
+  fi
+  local load1 mem_info cpu_line st_txt cpu_pct
+  load1=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "-")
+  if [ "$HAS_FREE" = 1 ]; then
+    mem_info=$(free -m 2>/dev/null | awk '/^Mem:/{printf "%d/%dMB", $3, $2}')
+  else
+    mem_info=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if(t) printf "%d/%dMB", (t-a)/1024, t/1024}' /proc/meminfo 2>/dev/null)
+  fi
+  [ -z "${mem_info:-}" ] && mem_info="-"
+  if [ "$HAS_TOP" = 1 ]; then
+    cpu_pct=$(top -bn1 2>/dev/null | grep -i "Cpu(s)" | awk '{print $2}' | cut -d% -f1 || true)
+    cpu_line="  CPU: ${cpu_pct:-"-"}% (load $load1)  ·  内存: $mem_info"
+  else
+    cpu_line="  负载: $load1  ·  内存: $mem_info"
+  fi
+  channels=-- users=-- viewers=-- used=-- limit=$CACHE_MB
+  if svc_running; then
+    if summary=$(prism_cli stats --menu 2>/dev/null) &&
+       [[ $summary =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9.]+\ [0-9]+$ ]]; then
+      read -r channels users viewers used limit <<< "$summary"
+      st_txt="${C_GREEN}● 正常运行${C_RESET}"
+    else
+      st_txt="● 运行中（统计不可用）"
+    fi
+  else
+    st_txt="${C_RED}● 已停止${C_RESET}"
+  fi
 
+  clear 2>/dev/null || true
+  echo -e "${C_BOLD}━━━━ HLS-Prism v2.3.3 · hls-menu ━━━━${C_RESET}"
+  echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
+  echo " 安装方式：$mode"
+  echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"
+  echo " 内存缓存：$used / $limit MB"
+  echo " 实时下载：$rx_mbps Mbps    实时上传：$tx_mbps Mbps（$IFACE）"
+  echo "$cpu_line"
+  echo " 配置目录：$CONFIG_DIR"
+  echo " ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+}
+
+main_menu() {
+  local hp T
   while true; do
-    read -r now _ < /proc/uptime
-    rx_mbps=-- tx_mbps=--
-    if read -r rx_cur tx_cur < <(read_iface_bytes "$IFACE"); then
-      if [[ -n $prev ]]; then
-        read -r rx_mbps tx_mbps < <(awk -v t="$now" -v p="$prev" -v r="$rx_cur" -v a="$rx_prev" -v x="$tx_cur" -v b="$tx_prev" '
-          BEGIN { if(t<=p || r<a || x<b) print "-- --"
-                  else printf "%.2f %.2f\n", (r-a)*8e-6/(t-p), (x-b)*8e-6/(t-p) }')
-      fi
-      prev=$now rx_prev=$rx_cur tx_prev=$tx_cur
-    fi
-    local load1 mem_info cpu_line st_txt hp T
-    load1=$(awk '{print $1}' /proc/loadavg 2>/dev/null || echo "-")
-    if [ "$HAS_FREE" = 1 ]; then
-      mem_info=$(free -m 2>/dev/null | awk '/^Mem:/{printf "%d/%dMB", $3, $2}')
-    else
-      mem_info=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{if(t) printf "%d/%dMB", (t-a)/1024, t/1024}' /proc/meminfo 2>/dev/null)
-    fi
-    [ -z "${mem_info:-}" ] && mem_info="-"
-    if [ "$HAS_TOP" = 1 ]; then
-      cpu_pct=$(top -bn1 2>/dev/null | grep -i "Cpu(s)" | awk '{print $2}' | cut -d% -f1)
-      cpu_line="  CPU: ${cpu_pct:-"-"}% (load $load1)  ·  内存: $mem_info"
-    else
-      cpu_line="  负载: $load1  ·  内存: $mem_info"
-    fi
-    channels=-- users=-- viewers=-- used=-- limit=$CACHE_MB
-    if svc_running; then
-      if summary=$(prism_cli stats --menu 2>/dev/null) &&
-         [[ $summary =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9.]+\ [0-9]+$ ]]; then
-        read -r channels users viewers used limit <<< "$summary"
-        st_txt="${C_GREEN}● 正常运行${C_RESET}"
-      else
-        st_txt="● 运行中（统计不可用）"
-      fi
-    else
-      st_txt="${C_RED}● 已停止${C_RESET}"
-    fi
+    status_panel
     hp=$(host_port_str)
     T=$(main_token)
-
-    clear
-    echo -e "${C_BOLD}━━━━ HLS-Prism v2.3.2 · hls-menu ━━━━${C_RESET}"
-    echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
-    echo " 安装方式：$mode"
-    echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"
-    echo " 内存缓存：$used / $limit MB"
-    echo " 实时下载：$rx_mbps Mbps    实时上传：$tx_mbps Mbps（$IFACE）"
-    echo "$cpu_line"
-    echo " 配置目录：$CONFIG_DIR"
-    echo " ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
     printf '  %s\n' '1) 状态监控' '2) 频道管理' '3) 用户管理' '4) 服务设置' \
       '5) 清晰度与订阅' '6) 升级软件' '7) 卸载软件' '8) 备份与恢复' '0) 退出'
     echo "  ──────────────────────────────"

@@ -29,14 +29,14 @@ cat > "$project/hls-prism" <<'EOF'
 #!/bin/sh
 case $1 in
   import) exec "$FIXTURE/importer" "$@" ;;
-  version) echo "hls-prism v2.3.2" ;;
+  version) echo "hls-prism v2.3.3" ;;
   stats) if [ "$2" = --menu ]; then [ -z "$NO_STATS" ] || exit 1; echo "5 3 2 32.6 128"; exit; fi; echo '{"channels":1}' ;;
 esac
 EOF
 chmod +x "$work/bin/"* "$project/hls-prism" "$project/scripts/menu.sh"
 cp "$project/scripts/menu.sh" "$work/release/"
 cp "$project/hls-prism" "$work/release/hls-prism-linux-amd64"
-echo v2.3.2 > "$work/release/version.txt"
+echo v2.3.3 > "$work/release/version.txt"
 (cd "$work/release" && sha256sum menu.sh hls-prism-* version.txt > checksums.txt)
 git init -q -b main "$project"
 git -C "$project" add scripts go.mod
@@ -45,7 +45,7 @@ git clone -q "$project" "$work/upstream"
 echo updated > "$work/upstream/updated"
 git -C "$work/upstream" add updated
 git -C "$work/upstream" -c user.name=test -c user.email=test@example.org commit -qm release
-git -C "$work/upstream" tag v2.3.2
+git -C "$work/upstream" tag v2.3.3
 for invalid in 'hls-menu # menu' 0 65536 19090; do
   if RELAY_PORT="$invalid" sh "$project/scripts/install.sh" </dev/null; then exit 1; fi
   test ! -e "$project/prism.env"
@@ -61,6 +61,18 @@ grep -q '频道数量：5.*用户数量：3.*在线人数：2' "$work/log"
 grep -q '内存缓存：32.6 / 128 MB' "$work/log"
 grep -q '主用户订阅地址：main' "$work/log"
 grep -q '/keep/playlist.m3u' "$work/log"
+printf '10\n20\n30\n40\n70\n80\n\n0' | "$work/bin/hls-menu" > "$work/log"
+for label in '运行状态' '服务端口' '安装方式' '频道数量' '用户数量' '在线人数' '内存缓存' '实时下载' '实时上传' '配置目录'; do
+  [[ $(grep -c "$label：" "$work/log") -eq 13 ]]
+done
+for label in '1) 查看频道' '2) 单频道添加' '8) 测试播放' '1) 备份频道和用户' '2) 恢复频道和用户'; do
+  grep -Fxq "  $label" "$work/log"
+done
+printf '5main\n9\n\n0' | "$work/bin/hls-menu" > "$work/log"
+[[ $(grep -c '配置目录：' "$work/log") -eq 4 ]]
+for label in '1) 1080p' '2) 720p' '3) 480p' '0) 恢复频道默认'; do
+  grep -Fxq "  $label" "$work/log"
+done
 printf '0' | NO_STATS=1 "$work/bin/hls-menu" > "$work/log"
 grep -q '统计不可用' "$work/log"
 printf '#!/bin/sh\nexit 1\n' > "$work/bin/systemctl"
@@ -78,6 +90,8 @@ else
 fi
 printf '22\nhttps://example.org/one\nOne\nLive\n1\ny\n\n0\n0' | "$work/bin/hls-menu" > "$work/log"
 grep -Fq '|One|Live|' "$project/config/channels.conf"
+grep -Fxq '  2) 合并更新' "$work/log"
+grep -Fxq '  3) 覆盖全部' "$work/log"
 printf '23\nTwo,https://example.org/two\nEND\n1\ny\n\n0\n0' | "$work/bin/hls-menu" > "$work/log"
 grep -Fq '|Two|Live|' "$project/config/channels.conf"
 printf '#EXTM3U\n#EXTINF:-1 group-title="Demo",Three\nhttps://example.org/three\n' > "$work/list.m3u"

@@ -26,6 +26,55 @@ is_checkout() {
     grep -qx 'module github.com/jason-vr3/hls-prism' "$1/go.mod"
 }
 
+# Include ignored files in the check. A shared checkout must not be erased.
+check_project_files() (
+  set -eo pipefail
+  cd "$1" || exit 1
+  if [[ -d .git ]]; then
+    changes=$(git status --porcelain -uno) || exit 1
+    [[ $(git rev-parse --show-toplevel) == "$1" && -z $changes ]] ||
+      { echo "项目有本地修改，请先保存并核对"; exit 1; }
+    git ls-files --others -z
+  else
+    find . ! -type d -print0
+  fi | while IFS= read -r -d '' path; do
+    path=${path#./}
+    [[ ! -L $path ]] || { echo "发现链接，请核对 $1/$path"; exit 1; }
+    if [[ $path =~ ^\.prism-(snapshot|backup)\.[[:alnum:]]{6}/(.+)$ ]]; then
+      path=${BASH_REMATCH[2]}
+    fi
+    case $path in
+      go.mod|scripts/menu.sh|scripts/install.sh|docker-compose.yml|menu.sh|hls-prism|prism.env|prism.env.bak|.env|.env.bak|previous-commit|.prism-complete|config/channels.conf|config/channels.conf.bak|config/channels.example.conf|config/tokens/.gitkeep) continue ;;
+    esac
+    [[ $path =~ ^config/(tokens/[^/]+\.(txt|profiles)|channels-[^/]+\.m3u)$ ]] && continue
+    printf '发现未识别文件，请移出后重试：%s/%s\n' "$1" "$path"
+    exit 1
+  done
+)
+
+# Only remove named release tags with verified provenance and no container users.
+clean_images() (
+  set -eo pipefail
+  local ref id source users answer refs
+  refs=$(docker image ls --format '{{.Repository}}:{{.Tag}}') || exit 1
+  while IFS= read -r ref; do
+    [[ $ref =~ ^ghcr\.io/jason-vr3/hls-prism:(latest|v[0-9]+\.[0-9]+\.[0-9]+)$ || $ref == hls-prism:rollback ]] || continue
+    source=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.source"}}' "$ref")
+    [[ $source == https://github.com/jason-vr3/hls-prism ]] || { echo "来源未确认，保留 $ref"; continue; }
+    id=$(docker image inspect -f '{{.Id}}' "$ref") || exit 1
+    [[ -n $id ]] || exit 1
+    users=$(docker ps -aq --filter "ancestor=$id") || exit 1
+    [[ -z $users ]] || { echo "仍有容器使用，保留 $ref"; continue; }
+    read -rp "删除未使用的镜像标签 $ref？输入 DELETE 确认: " answer <&3 || exit 0
+    if [[ $answer == DELETE ]]; then
+      [[ $(docker image inspect -f '{{.Id}}' "$ref") == "$id" ]] || exit 1
+      docker image rm "$ref" || exit 1
+    fi
+  done 3<&0 <<< "$refs"
+)
+
+if [[ ${1:-} == --clean-images ]]; then clean_images; exit; fi
+
 plan_purge() {
   local dir other mounts source
   trees=("$base")
@@ -50,6 +99,7 @@ plan_purge() {
     if [[ -L $dir/config || -L $dir/config/tokens || -L $dir/.git ]]; then
       echo "发现外部配置链接，请核实：$dir"; return 1
     fi
+    check_project_files "$dir" || return 1
   done
   if [[ -S /var/run/docker.sock || $BACKEND == docker ]]; then
     local containers
@@ -60,7 +110,7 @@ plan_purge() {
       while IFS= read -r source; do
         [[ -n $source ]] || continue
         for dir in "${trees[@]}"; do
-          if [[ $source == "$dir" || $source == "$dir/"* || $dir == "$source/"* ]]; then
+          if [[ $source == / || $source == "$dir" || $source == "$dir/"* || $dir == "$source/"* ]]; then
             echo "其他容器正在使用 $dir，停止清理"; return 1
           fi
         done
@@ -75,14 +125,25 @@ plan_purge() {
 }
 
 remove_trees() {
-  local dir
+  local dir link target
   cd / || return 1
   for dir in "${trees[@]}"; do
     verify_tree "$dir" || return 1
+    for link in /usr/local/bin/hls-menu /usr/local/bin/hls-prism-menu /usr/local/bin/hls-prism; do
+      [[ -L $link ]] || continue
+      target=$(readlink "$link") || return 1
+      case $target in
+        "$dir/scripts/menu.sh"|"$dir/menu.sh"|"$dir/hls-prism") rm -f "$link" || return 1 ;;
+      esac
+    done
     rm -rf -- "$dir" || return 1
     [[ ! -e $dir && ! -L $dir ]] || return 1
     echo "已删除 $dir"
   done
+  if [[ $BACKEND == docker && -t 0 ]]; then
+    clean_images || echo "镜像清理未完成，请另行核对"
+  fi
+  return 0
 }
 
 # Old menus can leave a checkout after they remove the service and shortcut.
@@ -940,7 +1001,7 @@ maintain_prism() (
   fi
   if [[ $action == purge ]]; then
     plan_purge
-    warn "同时移除服务和快捷命令。目录外备份和 Docker 镜像另行管理。"
+    warn "同时移除服务和快捷命令。目录外备份不会删除，交互卸载后可逐个确认清理闲置的官方镜像。"
     read -rp "输入 DELETE ALL 永久清除上述数据: " answer
     [[ $answer == 'DELETE ALL' ]] || exit 2
   elif [[ $action == remove ]]; then
@@ -1174,7 +1235,7 @@ status_panel() {
   fi
 
   clear 2>/dev/null || true
-  echo -e "${C_BOLD}━━━━ HLS-Prism v2.3.3 · hls-menu ━━━━${C_RESET}"
+  echo -e "${C_BOLD}━━━━ HLS-Prism v2.3.4 · hls-menu ━━━━${C_RESET}"
   echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
   echo " 安装方式：$mode"
   echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"

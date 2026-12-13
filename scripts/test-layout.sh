@@ -29,14 +29,14 @@ cat > "$project/hls-prism" <<'EOF'
 #!/bin/sh
 case $1 in
   import) exec "$FIXTURE/importer" "$@" ;;
-  version) echo "hls-prism v2.3.3" ;;
+  version) echo "hls-prism v2.3.4" ;;
   stats) if [ "$2" = --menu ]; then [ -z "$NO_STATS" ] || exit 1; echo "5 3 2 32.6 128"; exit; fi; echo '{"channels":1}' ;;
 esac
 EOF
 chmod +x "$work/bin/"* "$project/hls-prism" "$project/scripts/menu.sh"
 cp "$project/scripts/menu.sh" "$work/release/"
 cp "$project/hls-prism" "$work/release/hls-prism-linux-amd64"
-echo v2.3.3 > "$work/release/version.txt"
+echo v2.3.4 > "$work/release/version.txt"
 (cd "$work/release" && sha256sum menu.sh hls-prism-* version.txt > checksums.txt)
 git init -q -b main "$project"
 git -C "$project" add scripts go.mod
@@ -45,7 +45,7 @@ git clone -q "$project" "$work/upstream"
 echo updated > "$work/upstream/updated"
 git -C "$work/upstream" add updated
 git -C "$work/upstream" -c user.name=test -c user.email=test@example.org commit -qm release
-git -C "$work/upstream" tag v2.3.3
+git -C "$work/upstream" tag v2.3.4
 for invalid in 'hls-menu # menu' 0 65536 19090; do
   if RELAY_PORT="$invalid" sh "$project/scripts/install.sh" </dev/null; then exit 1; fi
   test ! -e "$project/prism.env"
@@ -126,6 +126,10 @@ printf '2\nNO\n' | "$work/bin/hls-menu" --uninstall || true
 test -f "$work/legacy/config/tokens/main.txt"
 cp "$project/scripts/menu.sh" "$work/cleanup.sh"
 touch "$work/unrelated"
+touch "$project/personal.bak"
+if printf '2\nDELETE ALL\n' | "$work/bin/hls-menu" --uninstall; then exit 1; fi
+test -f "$project/personal.bak" && test -f "$work/legacy/prism.env" || exit 1
+rm "$project/personal.bak"
 printf '2\nDELETE ALL\n' | "$work/bin/hls-menu" --uninstall
 test ! -e "$work/legacy"
 test ! -e "$project"
@@ -162,11 +166,23 @@ case "$*" in
   'inspect -f {{range .Mounts}}'*) echo "$FIXTURE/project/config" ;;
   'ps -aq --no-trunc') echo id ;;
   'compose down') touch "$FIXTURE/down" ;;
+  'image ls '*) printf '%s\n' other:latest hls-prism:rollback ghcr.io/jason-vr3/hls-prism:latest ghcr.io/jason-vr3/hls-prism:v2.2.1 ;;
+  'image inspect -f {{index '*rollback) echo unknown ;;
+  'image inspect -f {{index '*) echo https://github.com/jason-vr3/hls-prism ;;
+  'image inspect -f {{.Id}} '*latest) echo busy ;;
+  'image inspect -f {{.Id}} '*) echo idle ;;
+  'ps -aq --filter ancestor=busy') echo other ;;
+  'ps -aq --filter ancestor=idle') exit 0 ;;
+  'image rm '*) echo "$3" >> "$FIXTURE/deleted" ;;
   *) exit 1 ;;
 esac
 EOF
 chmod +x "$work/bin/docker"
+printf 'DELETE\nDELETE\nDELETE\nDELETE\n' | bash "$work/cleanup.sh" --clean-images
+[[ $(cat "$work/deleted") == ghcr.io/jason-vr3/hls-prism:v2.2.1 ]]
+ln -s "$project/scripts/menu.sh" "$work/bin/hls-prism-menu"
 printf '2\nDELETE ALL\n' | PRISM_BACKEND=docker bash "$project/scripts/menu.sh" --uninstall
+test ! -L "$work/bin/hls-prism-menu"
 test -e "$work/down"
 test ! -e "$project"
 test -f "$work/unrelated"

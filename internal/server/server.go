@@ -42,7 +42,7 @@ type Options struct {
 	PublicHost       string
 	PublicPort       string
 	MaxConnsPerToken int
-	Smooth           bool
+	PlaybackMode     string
 	UserAgent        string
 }
 
@@ -63,6 +63,7 @@ type Server struct {
 	extMu  sync.RWMutex
 	extMap map[string]extEntry
 
+	live     playback
 	recent   list.List
 	prefetch chan struct{}
 	retries  atomic.Int64
@@ -89,7 +90,10 @@ func New(opts Options, store *config.Store, mc *cache.MicroCache, tr *stats.Trac
 		ResponseHeaderTimeout: 10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
 	}
+	mode, delay := PlaybackMode(opts.PlaybackMode)
+	opts.PlaybackMode = mode
 	return &Server{
+		live:     playback{streams: make(map[string]*liveStream), stop: make(chan struct{}), polls: make(chan struct{}, 4), delay: delay, idle: 35 * time.Second},
 		opts:     opts,
 		store:    store,
 		cache:    mc,
@@ -118,6 +122,7 @@ func (s *Server) AdminHandler() http.Handler {
 			Channels  int              `json:"channels"`
 			Endpoints int              `json:"endpoints"`
 			Tokens    int              `json:"tokens"`
+			Quality   QualitySnapshot  `json:"quality"`
 			Playback  map[string]int64 `json:"playback"`
 		}{
 			Stats:     s.stats.Snapshot(),
@@ -125,6 +130,7 @@ func (s *Server) AdminHandler() http.Handler {
 			Channels:  s.store.ChannelCount(),
 			Endpoints: s.store.EndpointCount(),
 			Tokens:    s.store.TokenCount(),
+			Quality:   s.quality(),
 			Playback:  map[string]int64{"retries": s.retries.Load(), "stale": s.stales.Load(), "errors": s.failures.Load(), "limited": s.limited.Load(), "prefetched": s.warmed.Load()},
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -468,7 +474,13 @@ func duration(data []byte) time.Duration {
 }
 
 func (s *Server) serveResource(w http.ResponseWriter, r *http.Request, tok, user string, ep *config.StreamEndpoint, ip, raw string, root bool) {
-	item, hit, err := s.fetch(raw, root)
+	s.live.Lock()
+	active := s.live.streams[raw]
+	if active != nil && r.Method == http.MethodGet {
+		active.seen = time.Now()
+	}
+	s.live.Unlock()
+	item, hit, err := s.fetch(raw, root || active != nil)
 	if err != nil {
 		s.logf("upstream [%s]: %v", ep.OutID, err)
 		http.Error(w, "upstream unavailable", http.StatusBadGateway)
@@ -504,6 +516,10 @@ func (s *Server) serveResource(w http.ResponseWriter, r *http.Request, tok, user
 			return
 		}
 	}
+	tracked := false
+	if !master && r.Method == http.MethodGet {
+		body, tracked = s.track(raw, ep.OutID, item, body, base, true)
+	}
 	var segments []string
 	filtered := hls.ProcessPlaylist(body, base, ep.Profile, func(ref string, parent *url.URL) string {
 		u, err := parent.Parse(ref)
@@ -529,7 +545,7 @@ func (s *Server) serveResource(w http.ResponseWriter, r *http.Request, tok, user
 					}
 				}
 			}
-		} else if !master {
+		} else if !master && !tracked {
 			for _, l := range strings.Split(body, "\n") {
 				l = strings.TrimSpace(l)
 				if l != "" && !strings.HasPrefix(l, "#") {
@@ -537,7 +553,7 @@ func (s *Server) serveResource(w http.ResponseWriter, r *http.Request, tok, user
 				}
 			}
 			n := 1
-			if s.opts.Smooth {
+			if s.live.delay >= 16*time.Second {
 				n = 2
 			}
 			for i := len(segments) - 1; i >= 0 && n > 0; i-- {
@@ -565,7 +581,7 @@ func (w *countWriter) Write(p []byte) (int, error) {
 }
 
 // Never queue speculative work behind other prefetches.
-func (s *Server) warm(raw string, manifest bool) {
+func (s *Server) warm(raw string, manifest bool) bool {
 	select {
 	case s.prefetch <- struct{}{}:
 		go func() {
@@ -574,7 +590,9 @@ func (s *Server) warm(raw string, manifest bool) {
 				s.warmed.Add(1)
 			}
 		}()
+		return true
 	default:
+		return false
 	}
 }
 
@@ -592,13 +610,17 @@ func (s *Server) fetch(raw string, manifest bool) (*cache.Item, bool, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		var err error
-		for attempt := 0; attempt < 2; attempt++ {
+		for attempt, backoff := range []time.Duration{200 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 0} {
 			var it *cache.Item
 			var transient bool
 			attemptCtx := ctx
 			if attempt == 0 {
 				var finish context.CancelFunc
-				attemptCtx, finish = context.WithTimeout(ctx, timeout*2/3)
+				first := timeout * 2 / 3
+				if _, ok := s.cache.GetStale(key); ok {
+					first = time.Second
+				}
+				attemptCtx, finish = context.WithTimeout(ctx, first)
 				defer finish()
 			}
 			it, transient, err = s.download(attemptCtx, raw, manifest)
@@ -606,16 +628,20 @@ func (s *Server) fetch(raw string, manifest bool) (*cache.Item, bool, error) {
 				return it, nil
 			}
 			if !transient {
+				s.cache.Forget(key)
 				break
 			}
 			if stale, ok := s.cache.GetStale(key); ok {
 				s.stales.Add(1)
 				return stale, nil
 			}
-			if attempt == 1 || ctx.Err() != nil {
+			if deadline, _ := ctx.Deadline(); backoff == 0 || time.Until(deadline) <= backoff {
 				break
 			}
-			time.Sleep(120 * time.Millisecond)
+			time.Sleep(backoff)
+			if ctx.Err() != nil {
+				break
+			}
 			s.retries.Add(1)
 		}
 		s.failures.Add(1)
@@ -636,7 +662,7 @@ func (s *Server) download(ctx context.Context, raw string, manifest bool) (*cach
 	}
 	defer resp.Body.Close()
 	if code := resp.StatusCode; code != http.StatusOK {
-		return nil, code == 408 || code >= 500, fmt.Errorf("HTTP %d", code)
+		return nil, code == 408 || code >= 500, upstreamStatus(code)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
 	s.stats.AddBytesIn(int64(len(data)))
@@ -659,7 +685,11 @@ func (s *Server) download(ctx context.Context, raw string, manifest bool) (*cach
 		} else {
 			target := duration(data)
 			ttl = min(mediaTTL, target/2)
-			stale = now.Add(ttl + min(target, 4*time.Second))
+			grace := min(target, 4*time.Second)
+			if _, ok := parseWindow(string(data), resp.Request.URL); ok {
+				grace = s.live.delay + mediaTTL
+			}
+			stale = now.Add(ttl + grace)
 		}
 	}
 	return &cache.Item{

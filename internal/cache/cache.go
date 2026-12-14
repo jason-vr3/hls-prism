@@ -57,6 +57,22 @@ func New(maxBytes int64) *MicroCache {
 	}
 }
 
+// Fresh checks residency without altering LRU ordering or viewer statistics.
+func (c *MicroCache) Fresh(key string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el := c.items[key]
+	return el != nil && time.Now().Before(el.Value.(*entry).item.ExpiresAt)
+}
+
+func (c *MicroCache) Forget(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el := c.items[key]; el != nil {
+		c.removeElement(el)
+	}
+}
+
 // Get returns a fresh cached item if present.
 func (c *MicroCache) Get(key string) (*Item, bool) {
 	c.mu.Lock()

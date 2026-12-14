@@ -35,8 +35,11 @@ grep -Fq '当前网桥 br-hls-prism ' "$work/network-log"
 grep -q '30881' "$work/network-log"
 for dir in "$native" "$dock"; do bash "$dir/scripts/menu.sh" --install-command; done
 [[ $work/bin/hls-menu -ef $native/scripts/menu.sh && $work/bin/hls-docker-menu -ef $dock/scripts/menu.sh ]]
-docker exec hls-prism-docker hls-prism stats --json >/dev/null
-"$native/hls-prism" stats --json >/dev/null
+docker exec hls-prism-docker hls-prism stats --json | grep -Eq '"mode": *"balanced"'
+printf '45\n3\n\n0\n0' | hls-docker-menu > "$work/playback"
+grep -qx PLAYBACK_MODE=stable "$dock/.env"
+docker exec hls-prism-docker hls-prism stats --json | grep -Eq '"mode": *"stable"'
+"$native/hls-prism" stats --json | grep -Eq '"mode": *"balanced"'
 test "$(docker port hls-prism-docker 8080/tcp | head -1 | cut -d: -f2)" = 30881
 mkdir -p "$dock/.prism-backup.ABC123/config"
 cp config/channels.example.m3u "$dock/.prism-backup.ABC123/config/"

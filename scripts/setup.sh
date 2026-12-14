@@ -420,7 +420,7 @@ setup() {
   esac
   mode=${1:-}
   while [ -z "$mode" ]; do
-    printf '\n━━━━ HLS-Prism v2.5.4 ━━━━\n  %s · %s\n' "$os_name" "$arch"
+    printf '\n━━━━ HLS-Prism v2.6.0 ━━━━\n  %s · %s\n' "$os_name" "$arch"
     for path in "$native" "$docker_dir"; do
       if [ -d "$path" ]; then printf '  已有目录 %s\n' "$path"; fi
     done

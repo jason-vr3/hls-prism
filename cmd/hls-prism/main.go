@@ -25,7 +25,7 @@ import (
 	"github.com/jason-vr3/hls-prism/internal/stats"
 )
 
-var version = "v2.5.4"
+var version = "v2.6.0"
 
 func envOr(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -134,15 +134,16 @@ func cmdServe(args []string) {
 	mc.StartJanitor(30*time.Second, stop)
 	store.StartWatcher(3*time.Second, stop, log.Printf)
 
-	smooth := envOr("PLAYBACK_MODE", "balanced") == "smooth"
+	mode, _ := server.PlaybackMode(os.Getenv("PLAYBACK_MODE"))
 	srv := server.New(server.Options{
 		ListenAddr:       *listen,
 		AdminAddr:        *admin,
 		PublicHost:       *publicHost,
 		PublicPort:       *publicPort,
 		MaxConnsPerToken: *maxConns,
-		Smooth:           smooth,
+		PlaybackMode:     mode,
 	}, store, mc, tr)
+	defer srv.Close()
 
 	pubHTTP := &http.Server{
 		Addr:              *listen,
@@ -157,8 +158,8 @@ func cmdServe(args []string) {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	log.Printf("hls-prism %s started | listen=%s admin=%s cache=%dMB max_conns=%d smooth=%t | channels=%d endpoints=%d tokens=%d",
-		version, *listen, *admin, *cacheMB, *maxConns, smooth, store.ChannelCount(), store.EndpointCount(), store.TokenCount())
+	log.Printf("hls-prism %s started | listen=%s admin=%s cache=%dMB max_conns=%d mode=%s | channels=%d endpoints=%d tokens=%d",
+		version, *listen, *admin, *cacheMB, *maxConns, mode, store.ChannelCount(), store.EndpointCount(), store.TokenCount())
 
 	go func() {
 		if err := adminHTTP.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -437,12 +438,13 @@ func cmdStats(args []string) {
 	}
 
 	var data struct {
-		Stats     stats.Snapshot   `json:"stats"`
-		Cache     cache.Snapshot   `json:"cache"`
-		Channels  int              `json:"channels"`
-		Endpoints int              `json:"endpoints"`
-		Tokens    int              `json:"tokens"`
-		Playback  map[string]int64 `json:"playback"`
+		Stats     stats.Snapshot         `json:"stats"`
+		Cache     cache.Snapshot         `json:"cache"`
+		Channels  int                    `json:"channels"`
+		Endpoints int                    `json:"endpoints"`
+		Tokens    int                    `json:"tokens"`
+		Quality   server.QualitySnapshot `json:"quality"`
+		Playback  map[string]int64       `json:"playback"`
 	}
 	if err := json.Unmarshal(body, &data); err != nil {
 		if *menu {
@@ -467,6 +469,15 @@ func cmdStats(args []string) {
 		formatDuration(data.Stats.UptimeSeconds), data.Channels, data.Endpoints, data.Tokens)
 	fmt.Printf("回源重试 %d | 过期兜底 %d | 回源失败 %d | 并发限制 %d | 预取成功 %d\n",
 		data.Playback["retries"], data.Playback["stale"], data.Playback["errors"], data.Playback["limited"], data.Playback["prefetched"])
+	q := data.Quality
+	fmt.Printf("播放模式 %s | 目标 %.0f 秒 | 活跃流 %d | 恢复 %d 次\n", q.Mode, q.Target, len(q.Streams), q.Recovered)
+	for _, v := range q.Streams {
+		state := "正常"
+		if v.Recovering {
+			state = "恢复中"
+		}
+		fmt.Printf("  %s %s | 连续缓存 %.1fs / 延后 %.1fs | 清单刷新 %dms\n", v.ID, state, v.Cached, v.Delay, v.Latency)
+	}
 	fmt.Printf("累计流量: 回源 ↓ %s | 分发 ↑ %s\n",
 		formatBytes(data.Stats.TotalBytesIn), formatBytes(data.Stats.TotalBytesOut))
 	fmt.Printf("内存缓存: %.2f / %.0f MB (%d 项) | 命中率: %.1f%% (HIT %d / MISS %d)\n",

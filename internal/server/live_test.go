@@ -37,7 +37,8 @@ func TestLiveRelay(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			mc := cache.New(64 << 20)
 			tr := stats.New()
-			s := New(Options{Smooth: mode == "smooth", MaxConnsPerToken: 8}, store, mc, tr)
+			s := New(Options{PlaybackMode: mode, MaxConnsPerToken: 8}, store, mc, tr)
+			t.Cleanup(s.Close)
 			s.logf = func(string, ...any) {}
 			ts := httptest.NewServer(s.PublicHandler())
 			defer ts.Close()

@@ -1009,7 +1009,7 @@ profiles_menu() {
 submenu_status() {
   while true; do
     menu_header "状态与监控 ($BACKEND)"
-    echo "  1) 状态总览（观众 / 用户流量 / 缓存命中率）"
+    echo "  1) 状态总览（播放质量 / 观众 / 流量 / 缓存）"
     echo "  2) 实时网卡带宽"
     echo "  3) 查看最近服务日志"
     zero_option 返回主菜单
@@ -1066,6 +1066,43 @@ submenu_token() {
   done
 }
 
+apply_playback() {
+  if [[ $BACKEND == docker ]]; then
+    compose_up || return 1
+  else
+    svc_restart || return 1
+  fi
+  check_service
+}
+
+playback_menu() {
+  local choice mode old=${PLAYBACK_MODE:-balanced} saved
+  menu_header "播放模式（当前 $old）"
+  printf '  %s\n' '1) 低延迟  3 秒' '2) 均衡    8 秒（默认）' '3) 稳定   16 秒' '4) 超稳   24 秒'
+  zero_option 返回
+  echo '目标时长受上游清单和内存限制。切换将重启服务，播放会短暂中断。'
+  ask choice "请选择 [0-4]: " required || return
+  case $choice in
+    1) mode=low ;; 2) mode=balanced ;; 3) mode=stable ;; 4) mode=ultra ;;
+    *) warn "无效选项"; pause; return ;;
+  esac
+  [[ $mode != "$old" ]] || return
+  saved=${ENV_FILE}.bak
+  if [[ ! -f $ENV_FILE || -L $ENV_FILE || -L $saved ]] || ! cp -p "$ENV_FILE" "$saved"; then
+    fail "无法备份配置"; pause; return
+  fi
+  export PLAYBACK_MODE=$mode
+  if sed -i '/^PLAYBACK_MODE=/d' "$ENV_FILE" &&
+     printf '\nPLAYBACK_MODE=%s\n' "$mode" >> "$ENV_FILE" && apply_playback; then
+    ok "播放模式已切换为 $mode"
+  else
+    export PLAYBACK_MODE=$old
+    warn "切换失败，正在恢复原配置"
+    cp -p "$saved" "$ENV_FILE" && apply_playback && ok "已恢复" || fail "恢复失败，请检查 $saved"
+  fi
+  pause
+}
+
 submenu_service() {
   while true; do
     menu_header "服务管理"
@@ -1073,11 +1110,12 @@ submenu_service() {
     echo "  2) 重启服务"
     echo "  3) 改对外端口（带占用检查）"
     echo "  4) 改内存微缓存上限"
-    local last=4
+    local last=5
     if router_tools; then
       echo "  5) OpenWrt 网桥检测与防火墙指引"
-      last=5
+      last=6
     fi
+    echo "  $last) 播放模式（当前 ${PLAYBACK_MODE:-balanced}）"
     zero_option 返回主菜单
     ask o "请选择 [0-$last]: " || return
     case "$o" in
@@ -1085,7 +1123,8 @@ submenu_service() {
       2) restart_service_menu ;;
       3) change_port_menu ;;
       4) change_cache_menu ;;
-      5) if router_tools; then sh "$DOCKER_DIR/scripts/setup.sh" --network-check; pause; else warn "无效选项"; fi ;;
+      "$last") playback_menu ;;
+      5) sh "$DOCKER_DIR/scripts/setup.sh" --network-check; pause ;;
       0) return ;;
       *) warn "无效选项"; sleep 1 ;;
     esac
@@ -1493,7 +1532,7 @@ status_panel() {
   fi
 
   clear 2>/dev/null || true
-  echo -e "${C_BOLD}━━━━ HLS-Prism v2.5.4 · ${menu_command} ━━━━${C_RESET}"
+  echo -e "${C_BOLD}━━━━ HLS-Prism v2.6.0 · ${menu_command} ━━━━${C_RESET}"
   echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
   echo " 安装方式：$mode"
   echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"

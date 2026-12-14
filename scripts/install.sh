@@ -67,7 +67,7 @@ if [ ! -f "$ENV_FILE" ]; then
   case "$CACHE_MB" in *[!0-9]*|0*|?????*) echo "无效缓存上限"; exit 1 ;; esac
   [ "$CACHE_MB" -ge 16 ] && [ "$CACHE_MB" -le 2048 ] || { echo "缓存须为 16-2048 MB"; exit 1; }
   case "$MAX_CONNS_PER_TOKEN" in *[!0-9]*) echo "无效并发限制"; exit 1 ;; esac
-  case "${PLAYBACK_MODE:-balanced}" in balanced|smooth) ;; *) echo "无效播放模式"; exit 1 ;; esac
+  case "${PLAYBACK_MODE:-balanced}" in low|balanced|stable|ultra|smooth) ;; *) echo "无效播放模式"; exit 1 ;; esac
   if [ -z "${RELAY_HOST:-}" ]; then
     RELAY_HOST=$(curl -4fsS --max-time 4 https://ifconfig.me 2>/dev/null || true)
     if [ -z "$RELAY_HOST" ]; then

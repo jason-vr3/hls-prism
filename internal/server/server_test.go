@@ -81,6 +81,7 @@ func TestProfileReloadAndPlayback(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := New(Options{}, store, cache.New(8<<20), stats.New())
+	t.Cleanup(s.Close)
 	get := func(uri string, code int) string {
 		t.Helper()
 		req := httptest.NewRequest("GET", uri, nil)

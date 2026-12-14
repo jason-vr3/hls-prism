@@ -130,6 +130,8 @@ func parseWindow(body string, base *url.URL) (window, bool) {
 }
 
 type liveStream struct {
+	queue                  []string
+	filling                int
 	scheduled              map[string]time.Time
 	id                     string
 	seen, advanced, expiry time.Time
@@ -235,6 +237,7 @@ func (s *Server) track(raw, id string, item *cache.Item, body string, base *url.
 	n := t.visible(now, l.delay)
 	// Fill the next playable pieces first, bounded globally by the prefetch pool.
 	// Avoid repeatedly downloading evicted or unavailable segments on small routers.
+	t.queue = nil
 	scheduled := make(map[string]time.Time)
 	for i := n - 1; i < len(w.parts); i++ {
 		p := w.parts[i]
@@ -246,17 +249,51 @@ func (s *Server) track(raw, id string, item *cache.Item, body string, base *url.
 				continue
 			}
 			last := t.scheduled[key]
-			if now.Sub(last) >= 12*time.Second && !s.cache.Fresh(key) && s.warm(key, false) {
-				last = now
+			if now.Sub(last) >= 12*time.Second && !s.cache.Fresh(key) {
+				t.queue = append(t.queue, key)
 			}
 			scheduled[key] = last
 		}
 	}
 	t.scheduled = scheduled
+	for t.filling < min(2, len(t.queue)) {
+		t.filling++
+		go s.fill(raw, t)
+	}
 	if n < len(w.parts) {
 		body = body[:w.parts[n-1].end]
 	}
 	return body, true
+}
+
+// Each active stream can wait for at most two slots. Pick work only after
+// acquiring a slot, so a slow network never leaves a backlog of old windows.
+func (s *Server) fill(raw string, t *liveStream) {
+	l := &s.live
+	for {
+		select {
+		case <-l.stop:
+			return
+		case s.prefetch <- struct{}{}:
+		}
+		l.Lock()
+		if l.streams[raw] != t || len(t.queue) == 0 || time.Since(t.seen) >= l.idle {
+			t.filling--
+			l.Unlock()
+			<-s.prefetch
+			return
+		}
+		key := t.queue[0]
+		t.queue = t.queue[1:]
+		t.scheduled[key] = time.Now()
+		l.Unlock()
+		if !s.cache.Fresh(key) {
+			if _, hit, err := s.fetch(key, false); !hit && err == nil {
+				s.warmed.Add(1)
+			}
+		}
+		<-s.prefetch
+	}
 }
 
 func (s *Server) poll(raw string, t *liveStream) {

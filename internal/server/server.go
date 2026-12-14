@@ -581,7 +581,7 @@ func (w *countWriter) Write(p []byte) (int, error) {
 }
 
 // Never queue speculative work behind other prefetches.
-func (s *Server) warm(raw string, manifest bool) bool {
+func (s *Server) warm(raw string, manifest bool) {
 	select {
 	case s.prefetch <- struct{}{}:
 		go func() {
@@ -590,9 +590,7 @@ func (s *Server) warm(raw string, manifest bool) bool {
 				s.warmed.Add(1)
 			}
 		}()
-		return true
 	default:
-		return false
 	}
 }
 

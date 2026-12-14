@@ -339,11 +339,14 @@ info() { echo -e "${C_CYAN}$*${C_RESET}"; }
 warn() { echo -e "${C_YELLOW}$*${C_RESET}"; }
 # Only interrupt the active read. Keep 0 valid in free text such as usernames.
 ask() {
-  local reply
+  local reply tty_state=""
   local -a edit=()
   # Readline accepts both Ctrl-H and DEL. Keep pasted playlists line-oriented.
-  if [[ -t 0 && -n $2 ]]; then edit=(-e); fi
-  trap 'trap - INT; echo >&2; return 130' INT
+  if [[ -t 0 && -n $2 ]]; then
+    edit=(-e)
+    tty_state=$(stty -g 2>/dev/null || true)
+  fi
+  trap 'trap - INT; if [[ -n $tty_state ]]; then stty "$tty_state"; fi; echo >&2; return 130' INT
   if ! IFS= read -r "${edit[@]}" -p "$2" reply; then
     trap - INT
     return 130

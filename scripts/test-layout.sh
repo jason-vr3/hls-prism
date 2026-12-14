@@ -88,16 +88,17 @@ grep -q '主用户订阅地址：main' "$work/log"
 grep -q '/keep/playlist.m3u' "$work/log"
 cp "$project/config/channels.conf" "$work/initial"
 python3 - "$work/bin/hls-menu" <<'PY'
-import os, pty, select, sys, time
+import os, pty, select, sys, time, termios, fcntl, struct
 pid, fd = pty.fork()
 if pid == 0:
+    fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
     os.execv(sys.argv[1], [sys.argv[1]])
 def step(prompt, response):
     end = time.monotonic() + 12
     output = b""
     while prompt.encode() not in output:
         if not select.select([fd], [], [], max(0, end-time.monotonic()))[0]:
-            raise RuntimeError((prompt, output[-500:]))
+            raise RuntimeError((prompt, output[-500:], termios.tcgetattr(fd)[:4]))
         output += os.read(fd, 8192)
     os.write(fd, response.encode())
 step("按数字选择", "2")

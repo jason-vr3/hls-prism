@@ -33,43 +33,49 @@ case "$*" in
 esac
 EOF
 chmod +x "$work/bin/"*
-# No host Docker or apt commands in these cases, even on a Docker-enabled runner.
+# Simulate get.docker.com without host Docker, network or package installation.
 (
   mkdir -p "$work/isolated" "$work/etc"
-  for tool in sh bash curl sha256sum grep awk cp cat; do
+  echo ID=ubuntu > "$work/etc/os-release"
+  for tool in sh bash sha256sum grep awk cp cat mktemp rm; do
     ln -s "$(command -v "$tool")" "$work/isolated/$tool"
   done
+  mv "$work/bin/docker" "$work/client"
+  cat > "$work/isolated/curl" <<'EOF'
+#!/bin/sh
+set -eu
+[ "$6" = https://get.docker.com ]
+[ "$7" = -o ]
+echo download >> "$FIXTURE/downloads"
+[ -z "${DOWNLOAD_FAIL:-}" ] || exit 1
+cat > "$8" <<'SCRIPT'
+[ "$*" = "--channel stable" ] || exit 1
+cp "$FIXTURE/client" "$FIXTURE/bin/docker"
+SCRIPT
+EOF
+  printf '#!/bin/sh\necho "$*" >> "$FIXTURE/service"\n' > "$work/isolated/systemctl"
+  chmod +x "$work/isolated/curl" "$work/isolated/systemctl"
   export PATH="$work/isolated:$work/bin"
   trap 'if [[ -f "$work/log" ]]; then cat "$work/log"; fi' ERR
-  /bin/mv "$work/bin/docker" "$work/client"
-  cat > "$work/bin/apt-get" <<'EOF'
-#!/bin/sh
-echo "$*" >> "$FIXTURE/apt"
-if [ "$1" = install ]; then
-  cp "$FIXTURE/client" "$FIXTURE/bin/docker"
-  echo ok > "$FIXTURE/plugin"
-fi
-EOF
-  printf '#!/bin/sh\necho "Candidate: 2.40"\n' > "$work/bin/apt-cache"
-  printf '#!/bin/sh\ntest "$3" = docker.io || exit 1\necho "install ok installed"\n' > "$work/bin/dpkg-query"
-  printf '#!/bin/sh\necho "$*" >> "$FIXTURE/service"\n' > "$work/bin/systemctl"
-  /bin/chmod +x "$work/bin/"*
-  if printf '2\nn\n' | sh "$work/setup.sh" > "$work/log" 2>&1; then exit 1; fi
+  printf '2\n5\nn\n0\n' | sh "$work/setup.sh" > "$work/log" 2>&1
+  grep -q '返回主菜单选 5' "$work/log"
   grep -q '已取消' "$work/log"
-  test ! -e "$work/apt"
+  test ! -e "$work/downloads"
   : > "$work/etc/openwrt_release"
-  if printf '2\ny\n' | sh "$work/setup.sh" > "$work/log" 2>&1; then exit 1; fi
+  printf '2\n5\n0\n' | sh "$work/setup.sh" > "$work/log" 2>&1
   grep -q 'OpenWrt' "$work/log"
-  test ! -e "$work/apt"
-  /bin/rm "$work/etc/openwrt_release"
-  if printf '2\ny\n' | DAEMON_OFF=1 sh "$work/setup.sh" > "$work/log" 2>&1; then exit 1; fi
-  grep -q '无法连接 Docker' "$work/log"
-  grep -Fxq 'install -y --no-remove docker.io docker-compose-v2' "$work/apt"
+  test ! -e "$work/downloads"
+  rm "$work/etc/openwrt_release"
+  printf '5\ny\n0\n' | DOWNLOAD_FAIL=1 sh "$work/setup.sh" > "$work/log" 2>&1
+  grep -q '下载 Docker 官方脚本失败' "$work/log"
+  printf '2\n5\ny\n5\n0\n' | sh "$work/setup.sh" > "$work/log" 2>&1
+  grep -q '已就绪' "$work/log"
+  grep -q '不重复安装' "$work/log"
   grep -Fxq 'start docker' "$work/service"
-  /bin/rm "$work/plugin"
-  if printf '2\ny\n' | NO_PLUGIN=1 CONFLICT=hls-prism sh "$work/setup.sh" > "$work/log" 2>&1; then exit 1; fi
-  grep -Fxq 'install -y --no-remove docker-compose-v2' "$work/apt"
-  grep -q '已存在同名容器' "$work/log"
+  printf '2\n0\n' | NO_PLUGIN=1 sh "$work/setup.sh" > "$work/log" 2>&1
+  grep -q '缺少 Compose' "$work/log"
+  printf '2\n0\n' | DAEMON_OFF=1 sh "$work/setup.sh" > "$work/log" 2>&1
+  grep -q '无法连接 Docker' "$work/log"
   test ! -d "$work/project-docker"
 )
 if printf '1\nhost;bad\n\n' | sh "$work/setup.sh"; then exit 1; fi

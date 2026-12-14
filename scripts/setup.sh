@@ -7,74 +7,79 @@ unused() {
   if [ -e "$1" ] || [ -L "$1" ]; then stop "已存在 $1，停止安装。"; fi
 }
 
-available() {
-  LC_ALL=C apt-cache policy "$1" | awk '/Candidate:/ && $2 != "(none)" {ok=1} END {exit !ok}'
+docker_ready() {
+  if ! command -v docker >/dev/null; then
+    if [ -f /etc/openwrt_release ]; then
+      echo "未安装 Docker。请通过 OpenWrt 软件包管理器安装 Docker 和 Compose 插件并启动 dockerd。"
+    else
+      echo "未安装 Docker。请自行安装，或返回主菜单选 5 安装 Docker。"
+    fi
+    return 1
+  fi
+  if ! docker compose version >/dev/null 2>&1; then
+    echo "已有 Docker，缺少 Compose 插件。请按原安装方式补装，确认 docker compose version 可用。"
+    return 1
+  fi
+  if ! names=$(docker ps -a --format '{{.Names}}'); then
+    if [ -f /etc/openwrt_release ]; then
+      echo "无法连接 Docker，请检查 /etc/init.d/dockerd status 和 docker info。"
+    else
+      echo "无法连接 Docker，请检查 docker info。使用 systemd 时可运行 systemctl start docker 后重试。"
+    fi
+    return 1
+  fi
 }
 
-prepare_docker() {
-  engine=0
-  if ! command -v docker >/dev/null; then
-    echo "未找到 Docker 命令。"
-    engine=1
-  elif ! docker compose version >/dev/null 2>&1; then
-    echo "缺少 docker compose 插件。"
-  else
-    return
+install_docker() (
+  if command -v docker >/dev/null; then
+    echo "检测到已有 Docker，不重复安装。"
+    docker_ready || exit 1
+    echo "Docker 和 Compose 可用。"
+    exit 0
   fi
-  if [ -f /etc/openwrt_release ]; then
-    stop "请通过 OpenWrt 软件包管理器安装 Docker 和 Compose 插件，启动 dockerd 后重试。也可选 1 安装裸机。"
+  if [ -f /etc/openwrt_release ]; then docker_ready; exit 1; fi
+  ID=
+  if [ -r /etc/os-release ]; then . /etc/os-release; fi
+  case "$ID" in
+    ubuntu|debian) ;;
+    *) echo "自动安装仅支持 Ubuntu / Debian，请按当前系统的说明自行安装。"; exit 1 ;;
+  esac
+  command -v curl >/dev/null || { echo "请先安装 curl 和 CA 证书。"; exit 1; }
+  echo "将以 root 运行 Docker 官方脚本 https://get.docker.com，安装稳定版 Docker CE 和 Compose。"
+  echo "适用于测试环境，会添加软件源、启动系统服务，可能调整防火墙规则。生产环境建议按 Docker 官方文档手动安装。"
+  printf '继续安装 Docker？[y/N] '
+  IFS= read -r consent || exit 1
+  case "$consent" in y|Y) ;; *) echo "已取消安装。"; exit 0 ;; esac
+  script=$(mktemp) || exit 1
+  trap 'rm -f "$script"' EXIT
+  curl -fsSL --proto '=https' --proto-redir '=https' https://get.docker.com -o "$script" ||
+    { echo "下载 Docker 官方脚本失败，请检查网络。"; exit 1; }
+  sh "$script" --channel stable </dev/null ||
+    { echo "Docker 安装未完成，请检查上方错误。"; exit 1; }
+  if [ -d /run/systemd/system ] && ! docker info >/dev/null 2>&1; then
+    systemctl start docker || { echo "启动失败，请检查 systemctl status docker。"; exit 1; }
   fi
-  for tool in apt-get apt-cache dpkg-query; do
-    command -v "$tool" >/dev/null || stop "请安装 Docker 和 Compose 插件后重试，或选 1 安装裸机。"
-  done
-  if [ "$engine" = 1 ]; then
-    printf '使用现有 apt 源安装并启动 Docker 和 Compose？Docker 会创建网络，可能调整防火墙规则。[y/N] '
-  else
-    printf '使用现有 apt 源补装 Compose 插件？[y/N] '
-  fi
-  IFS= read -r consent
-  case "$consent" in y|Y) ;; *) stop "已取消，未安装 Docker 依赖。" ;; esac
-  apt-get update || stop "apt 更新失败，请检查软件源和网络。"
-  set --
-  if [ "$engine" = 1 ]; then
-    available docker.io || stop "当前软件源没有 docker.io，请先安装 Docker 和 Compose 插件。"
-    set -- docker.io
-  fi
-  if [ "$engine" = 0 ] && dpkg-query -W -f='${Status}' docker-ce-cli 2>/dev/null | grep -q 'install ok installed'; then
-    available docker-compose-plugin || stop "请从 Docker 原软件源补装 docker-compose-plugin。"
-    set -- docker-compose-plugin
-  elif [ "$engine" = 0 ] && ! dpkg-query -W -f='${Status}' docker.io 2>/dev/null | grep -q 'install ok installed'; then
-    stop "无法确认 Docker 安装来源，请按原安装方式补装 Compose 插件。"
-  elif available docker-compose-v2; then
-    set -- "$@" docker-compose-v2
-  elif LC_ALL=C apt-cache policy docker-compose | grep -Eq 'Candidate: +([0-9]+:)?[2-9][0-9]*\.'; then
-    set -- "$@" docker-compose
-  else
-    stop "当前软件源没有可用的 Compose v2，请安装 Docker 和 Compose 插件后重试。"
-  fi
-  apt-get install -y --no-remove "$@" || stop "安装 Docker 依赖失败，请检查 apt 提示。"
-  if [ "$engine" = 1 ] && [ -d /run/systemd/system ]; then
-    systemctl start docker || stop "启动 Docker 失败，请检查 systemctl status docker。"
-  fi
-  command -v docker >/dev/null || stop "安装后仍找不到 docker，请检查 PATH。"
-  docker compose version >/dev/null 2>&1 || stop "安装后 docker compose 仍不可用，请检查插件版本。"
-}
+  docker_ready || exit 1
+  echo "Docker 和 Compose 已就绪。请选择 2 安装 HLS-Prism。"
+)
 
 setup() {
   native=/root/hls-prism
   docker_dir=/root/hls-prism-docker
   [ "$(id -u)" = 0 ] || stop "请以 root 运行。"
   mode=${1:-}
-  if [ -z "$mode" ]; then
+  while [ -z "$mode" ]; do
     echo 'HLS-Prism'
     for path in "$native" "$docker_dir"; do
       if [ -d "$path" ]; then printf '  已有目录 %s\n' "$path"; fi
     done
-    printf '  1) 安装裸机\n  2) 安装 Docker Compose\n  3) 管理裸机\n  4) 管理 Docker\n\n  \033[33m0) 退出\033[0m\n请选择 [1]: '
+    printf '  1) 安装裸机\n  2) 安装 HLS-Prism（Docker Compose）\n  3) 管理裸机\n  4) 管理 Docker\n  5) 安装 Docker 引擎和 Compose 插件\n\n  \033[33m0) 退出\033[0m\n请选择 [1]: '
     IFS= read -r choice
     case "$choice" in
       1|'') mode=native ;;
-      2) mode=docker ;;
+      2) if docker_ready; then mode=docker; else echo "返回主菜单。"; fi ;;
+      5) install_docker || echo "未确认 Docker 就绪，请检查上方提示。"
+         echo "返回主菜单。" ;;
       3|4)
         dir=$native
         if [ "$choice" = 4 ]; then
@@ -89,7 +94,7 @@ setup() {
       0) exit 0 ;;
       *) stop "无效选项" ;;
     esac
-  fi
+  done
   case "$mode" in
     native)
       dir=$native
@@ -99,6 +104,7 @@ setup() {
         unused "$item"
       done ;;
     docker)
+      if [ "$#" != 0 ]; then docker_ready || exit 1; fi
       dir=$docker_dir
       default=8081
       peer=$native/prism.env
@@ -128,13 +134,6 @@ setup() {
     command -v "$tool" >/dev/null || stop "请先安装 $tool"
   done
   if [ "$mode" = docker ]; then
-    prepare_docker
-    if ! names=$(docker ps -a --format '{{.Names}}'); then
-      if [ -f /etc/openwrt_release ]; then
-        stop "无法连接 Docker，请检查 /etc/init.d/dockerd status 和 docker info。"
-      fi
-      stop "无法连接 Docker，请检查 docker info。使用 systemd 时可运行 systemctl start docker 后重试。"
-    fi
     if printf '%s\n' "$names" | grep -Eq '^hls-prism(-docker)?$'; then stop "已存在同名容器"; fi
   elif [ ! -d /run/systemd/system ] && [ ! -f /etc/openwrt_release ] && ! command -v procd >/dev/null; then
     stop "需要 systemd 或 OpenWrt procd"

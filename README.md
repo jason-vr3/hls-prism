@@ -15,7 +15,7 @@
 curl -fsSL https://github.com/jason-vr3/hls-prism/releases/latest/download/install.sh | sh
 ```
 
-Ubuntu / Debian 缺少 Docker 或 Compose 时，按提示确认后从现有 apt 源安装。OpenWrt 请先准备并启动 Docker，确认 `docker compose version` 可用。
+Ubuntu / Debian 测试机未安装 Docker 时，可选 **5** 运行 [Docker 官方安装脚本](https://get.docker.com/)，返回后选 **2** 部署项目。生产环境建议按[官方文档](https://docs.docker.com/engine/install/)安装。OpenWrt 请先准备并启动 Docker，确认 `docker compose version` 可用。
 
 安装完成后输入对应的管理命令，按 **2 → 2** 添加单个 M3U8，或按 **2 → 5** 导入远程 [channels.m3u](config/channels.example.m3u)。按 **2 → 9** 导出上游清单。返回首页复制播放器订阅地址。
 

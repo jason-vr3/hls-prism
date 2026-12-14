@@ -36,10 +36,11 @@ chmod +x "$work/bin/"*
 # No host Docker or apt commands in these cases, even on a Docker-enabled runner.
 (
   mkdir -p "$work/isolated" "$work/etc"
-  for tool in sh bash curl sha256sum grep awk cp; do
+  for tool in sh bash curl sha256sum grep awk cp cat; do
     ln -s "$(command -v "$tool")" "$work/isolated/$tool"
   done
   export PATH="$work/isolated:$work/bin"
+  trap 'if [[ -f "$work/log" ]]; then cat "$work/log"; fi' ERR
   /bin/mv "$work/bin/docker" "$work/client"
   cat > "$work/bin/apt-get" <<'EOF'
 #!/bin/sh

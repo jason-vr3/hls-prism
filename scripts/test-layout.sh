@@ -40,8 +40,8 @@ printf '#!/bin/sh\nexit 0\n' > "$work/bin/systemctl"
 cat > "$project/hls-prism" <<'EOF'
 #!/bin/sh
 case $1 in
-  import) exec "$FIXTURE/importer" "$@" ;;
-  version) echo "hls-prism v2.3.7" ;;
+  import|export) exec "$FIXTURE/importer" "$@" ;;
+  version) echo "hls-prism v2.4.0" ;;
   stats)
     if [ -n "$LEGACY_STATS" ]; then
       [ "$2" != --menu ] || exit 2
@@ -60,7 +60,7 @@ EOF
 chmod +x "$work/bin/"* "$project/hls-prism" "$project/scripts/menu.sh"
 cp "$project/scripts/menu.sh" "$work/release/"
 cp "$project/hls-prism" "$work/release/hls-prism-linux-amd64"
-echo v2.3.7 > "$work/release/version.txt"
+echo v2.4.0 > "$work/release/version.txt"
 (cd "$work/release" && sha256sum menu.sh hls-prism-* version.txt > checksums.txt)
 git init -q -b main "$project"
 git -C "$project" add scripts go.mod
@@ -69,7 +69,7 @@ git clone -q "$project" "$work/upstream"
 echo updated > "$work/upstream/updated"
 git -C "$work/upstream" add updated
 git -C "$work/upstream" -c user.name=test -c user.email=test@example.org commit -qm release
-git -C "$work/upstream" tag v2.3.7
+git -C "$work/upstream" tag v2.4.0
 for invalid in 'hls-menu # menu' 0 65536 19090; do
   if RELAY_PORT="$invalid" sh "$project/scripts/install.sh" </dev/null; then exit 1; fi
   test ! -e "$project/prism.env"
@@ -101,14 +101,14 @@ def step(prompt, response):
     os.write(fd, response.encode())
 step("按数字选择", "2")
 for cancel in ("\x03", "\n", "0\n", ":q\n"):
-    step("请选择 [0-8]", "5\n")
+    step("请选择 [0-9]", "5\n")
     step("清单网址", cancel)
-step("请选择 [0-8]", "5\n")
+step("请选择 [0-9]", "5\n")
 step("清单网址", "https://example.org/list")
 step("https://example.org/list", "\x03")
-step("请选择 [0-8]", "3\n")
+step("请选择 [0-9]", "3\n")
 step("单独输入 END", "Demo,https://example.org/demo\n:q\n")
-step("请选择 [0-8]", "\x03")
+step("请选择 [0-9]", "\x03")
 step("按数字选择", "3")
 step("请选择 [0-5]", "2\n")
 step("新用户名", "\x03")
@@ -122,7 +122,7 @@ printf '10\n20\n30\n40\n70\n80\n0' | "$work/bin/hls-menu" > "$work/log"
 for label in '运行状态' '服务端口' '安装方式' '频道数量' '用户数量' '在线人数' '内存缓存' '实时下载' '实时上传' '配置目录'; do
   [[ $(grep -c "$label：" "$work/log") -eq 13 ]]
 done
-for label in '1) 查看频道' '2) 单频道添加' '8) 测试播放' '1) 备份频道和用户' '2) 恢复频道和用户'; do
+for label in '1) 查看频道' '2) 单频道添加（M3U8）' '8) 测试播放' '1) 备份频道和用户' '2) 恢复频道和用户'; do
   grep -Fxq "  $label" "$work/log"
 done
 printf '5main\n9\n\n0' | "$work/bin/hls-menu" > "$work/log"
@@ -142,12 +142,7 @@ printf '#!/bin/sh\nexit 0\n' > "$work/bin/systemctl"
 printf '6YES\n' | "$work/bin/hls-menu" > "$work/log"
 test -f "$project/updated"
 grep -qx keep "$project/config/tokens/main.txt"
-if [[ -f dist/prism230 ]]; then
-  cp dist/prism230 "$work/importer"
-  chmod +x "$work/importer"
-else
-  go build -o "$work/importer" ./cmd/hls-prism
-fi
+go build -o "$work/importer" ./cmd/hls-prism
 printf '22\nhttps://example.org/one\nOne\nLive\n1\ny\n\n0\n0' | "$work/bin/hls-menu" > "$work/log"
 grep -Fq '|One|Live|' "$project/config/channels.conf"
 grep -Fxq '  2) 合并更新' "$work/log"
@@ -162,6 +157,10 @@ printf '25\nhttps://example.org/list\n1\ny\n\n0\n0' | "$work/bin/hls-menu" > "$w
 grep -Fq '|Four|Live|' "$project/config/channels.conf"
 grep -q '再次进入管理菜单：hls-menu' "$work/log"
 printf '81\n\n0' | "$work/bin/hls-menu" > "$work/log"
+printf '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2500000\nhttps://example.org/sub.m3u8\n' > "$work/release/input"
+printf '25\nhttps://example.org/master.m3u8?sig=x,y\nSingle\nLive\n1\ny\n\n9\n\n0\n0' | "$work/bin/hls-menu" > "$work/log"
+grep -Fxq 'https://example.org/master.m3u8?sig=x,y' "$project/config/channels.m3u"
+if grep -q 'sub.m3u8' "$project/config/channels.m3u"; then exit 1; fi
 echo changed > "$project/config/tokens/main.txt"
 printf '82\n1\nRESTORE\n\n0' | "$work/bin/hls-menu" > "$work/log"
 grep -qx keep "$project/config/tokens/main.txt"

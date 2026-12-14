@@ -2,6 +2,8 @@
 config/channels.conf
 config/tokens/*.txt
 config/channels-*.m3u
+config/channels.m3u
+config/.export.*
 .env
 *.env
 *.bak

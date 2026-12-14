@@ -249,8 +249,8 @@ func (s *Server) serveM3U(w http.ResponseWriter, r *http.Request, tok, user stri
 	}
 
 	var b strings.Builder
-	b.WriteString("#EXTM3U\n")
 	eps := s.store.UserEndpoints(user)
+	fmt.Fprintln(&b, config.PlaylistHeader(eps))
 	available := s.renditions(r.Context(), eps)
 	for _, ep := range eps {
 		if profiles, ok := available[ep.Channel.URL]; ok && ep.Profile != "auto" && !profiles[ep.Profile] {
@@ -260,7 +260,7 @@ func (s *Server) serveM3U(w http.ResponseWriter, r *http.Request, tok, user stri
 		if len(ep.Channel.Profiles) > 1 || ep.Profile != "auto" {
 			label = fmt.Sprintf("%s (%s)", ep.Channel.Name, ep.Profile)
 		}
-		fmt.Fprintf(&b, "#EXTINF:-1 group-title=\"%s\",%s\n", ep.Channel.Group, label)
+		fmt.Fprintln(&b, ep.Channel.Info(label))
 		fmt.Fprintf(&b, "%s://%s/%s/%s/index.m3u8\n", scheme, host, tok, ep.OutID)
 	}
 	body := []byte(b.String())

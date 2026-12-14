@@ -1,26 +1,32 @@
 # HLS-Prism 使用指南
 
-## 频道导入与备份
+## 上游清单 channels.m3u
 
-单个 HLS 地址用 **2 → 2**。**2 → 5** 读取上游频道清单直链，例如 `https://tv.example.com/channels.txt`。地址明文显示，回车、输入 `0` 或 Ctrl+C 返回。其他输入框可输入 `:q` 取消。
+用 UTF-8 保存 [channels.m3u 示例](../config/channels.example.m3u)，每个频道由一行 `#EXTINF` 和下一行 HTTP(S) 地址组成。可省略台标和节目单。建议为每个频道设置唯一、稳定的 `tvg-id`，例如 `ch76`。
 
-把有权公开的清单单独托管到 GitHub Pages 或 Cloudflare Pages。每行写 `固定ID|频道名|上游URL`，更新后再次导入，选择 **2 合并更新** 保留 ID。合并不会移除清单中缺失的频道。不要上传用户 Token 或含密钥的订阅链接。
-
-运行 `hls-menu` 按 2，可选择单个直播地址、整段粘贴（单独一行 END 结束）、宿主机文件或远程清单。支持 UTF-8 的 M3U、TXT、channels.conf，最大 4 MiB。单频道填写播放地址、名称和可选分组。远程清单只在操作时下载一次，请使用可信来源。
-
-```text
-新闻,#genre#
-频道一,https://example.org/live/1/index.m3u8
-频道二,https://example.org/live/2/index.m3u8
+```m3u
+#EXTM3U x-tvg-url="https://example.org/epg.xml"
+#EXTINF:-1 tvg-id="ch76" tvg-name="频道一" tvg-logo="https://example.org/76.png" group-title="香港频道",频道一
+https://example.org/live/76/master.m3u8
 ```
 
-预览最多显示 12 条及统计。追加跳过重复地址，合并按显式 ID、已有地址或唯一同组同名匹配并保留原 ID，覆盖需要输入 REPLACE。列表解析失败时先检查报错行。写入后自动热重载，刷新播放器订阅时探测实际可用清晰度。按 5 设置用户档位。
+| hls-menu | 用途 |
+| --- | --- |
+| 2 → 2 | 单个 M3U8 直链，输入名称和分组 |
+| 2 → 3 | 粘贴清单，单独输入 END 完成 |
+| 2 → 4 | 输入宿主机上的文件路径 |
+| 2 → 5 | 输入远程清单直链。遇到 HLS 播放清单时按单频道添加 |
+| 2 → 9 | 导出当前上游地址到 `config/channels.m3u`，已有文件需确认覆盖 |
 
-主菜单按 8 备份或恢复频道和用户，快照保存在实例目录的 .prism-snapshot.* 下。恢复需要输入 RESTORE，恢复前会创建快照。环境参数独立保留。备份内含访问凭据，请限制读取权限。
+导入清单最大 4 MiB，兼容 TXT 和 channels.conf。选择 **追加** 跳过重复地址，**合并** 更新频道并保留原顺序和未列出的频道，**覆盖** 按新清单顺序重建，需输入 `REPLACE`。合并优先匹配唯一的 tvg-id，也可通过相同网址或唯一同组同名匹配。重复的 tvg-id 仍用于 EPG，不能单独作为换源依据。
+
+可把有权公开的清单托管到 GitHub Pages 或 Cloudflare Pages。远程地址明文显示，每次操作只导入一次。更新后重新导入，播放器刷新原订阅。导出文件含真实源地址，发布前检查密钥。台标和节目单地址随订阅下发，请使用允许分享的链接。
+
+`channels.m3u` 用于维护和交换上游清单。确认导入后，程序将运行配置写到 `config/channels.conf` 并热重载。用户的 `playlist.m3u` 使用代理地址，按个人清晰度设置输出。主菜单按 8 备份或恢复频道和用户。
 
 ## 频道配置（`config/channels.conf`）
 
-一行一个源，用 `|` 分隔，改完后 **3 秒内自动热重载**（无需重启服务）：
+以下为内部格式。第六列可选，存放导入的 tvg 属性。一行一个源，用 `|` 分隔，改完后 **3 秒内自动热重载**（无需重启服务）：
 
 ```text
 # 格式：频道id|显示名|分组名|主列表URL|输出档位(480p,720p,1080p,auto)

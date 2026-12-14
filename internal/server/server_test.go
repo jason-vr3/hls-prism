@@ -16,6 +16,32 @@ import (
 	"github.com/jason-vr3/hls-prism/internal/stats"
 )
 
+func TestGuideInUserPlaylist(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "channels.conf")
+	data := `#EXTM3U x-tvg-url="https://example.org/guide.xml"
+ch76|HOY|HK|https://example.org/private.m3u8|auto|tvg-id="ch76" tvg-name="HOY 76" tvg-logo="https://example.org/76.png"
+`
+	if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "main.txt"), []byte("example123"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.NewStore(file, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	New(Options{}, store, cache.New(8<<20), stats.New()).PublicHandler().ServeHTTP(w, httptest.NewRequest("GET", "/example123/playlist.m3u", nil))
+	got := w.Body.String()
+	for _, want := range []string{`#EXTM3U x-tvg-url="https://example.org/guide.xml"`, `tvg-id="ch76" tvg-name="HOY 76" tvg-logo="https://example.org/76.png" group-title="HK",HOY`, "/example123/ch76-auto/index.m3u8"} {
+		if !strings.Contains(got, want) || strings.Contains(got, "private.m3u8") {
+			t.Fatal(got)
+		}
+	}
+}
+
 func TestProfileReloadAndPlayback(t *testing.T) {
 	const master = "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"audio\",URI=\"audio.m3u8\"\n" +
 		"#EXT-X-STREAM-INF:BANDWIDTH=5209600,RESOLUTION=1920x1080,AUDIO=\"a\"\nfhd.m3u8\n" +

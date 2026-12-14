@@ -24,7 +24,7 @@ import (
 	"github.com/jason-vr3/hls-prism/internal/stats"
 )
 
-var version = "v2.3.7"
+var version = "v2.4.0"
 
 func envOr(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -56,6 +56,10 @@ func main() {
 		cmdStats(os.Args[2:])
 	case "reload":
 		cmdReload(os.Args[2:])
+	case "export":
+		if err := config.ExportM3U(filepath.Join(envOr("CONFIG_DIR", "./config"), "channels.conf"), os.Stdout); err != nil {
+			log.Fatal(err)
+		}
 	case "import":
 		if len(os.Args) != 3 {
 			log.Fatal("usage: hls-prism import append|merge|replace")
@@ -89,6 +93,7 @@ Usage:
   hls-prism stats [--json]         Show real-time viewers, bandwidth, and cache stats
   hls-prism reload                 Trigger immediate config & token hot-reload
   hls-prism import <mode>          Preview append, merge or replace from stdin
+  hls-prism export                 Export upstream channels as Extended M3U
   hls-prism version                Print version
 `, version)
 }
@@ -357,9 +362,10 @@ func cmdToken(args []string) {
 		if err != nil {
 			log.Fatal(err)
 		}
-		fmt.Println("#EXTM3U")
-		for _, ep := range store.UserEndpoints(user) {
-			fmt.Printf("#EXTINF:-1 group-title=\"%s\",%s (%s)\n", ep.Channel.Group, ep.Channel.Name, ep.Profile)
+		eps := store.UserEndpoints(user)
+		fmt.Println(config.PlaylistHeader(eps))
+		for _, ep := range eps {
+			fmt.Println(ep.Channel.Info(fmt.Sprintf("%s (%s)", ep.Channel.Name, ep.Profile)))
 			fmt.Printf("http://%s/%s/%s/index.m3u8\n", hostPort, tok, ep.OutID)
 		}
 

@@ -23,6 +23,8 @@ var (
 
 // Channel represents a single upstream HLS source defined in channels.conf.
 type Channel struct {
+	Guide    TVGuide
+	EPG      string
 	ID       string
 	Name     string
 	Group    string
@@ -144,13 +146,18 @@ func (s *Store) Reload() error {
 			return err
 		}
 		seen := make(map[string]bool)
-		for _, p := range strings.Split(strings.TrimSpace(string(data)), ",") {
-			suffix, ok := map[string]string{"480p": "-sd", "720p": "", "1080p": "-fhd"}[p]
+		profiles := strings.Split(strings.TrimSpace(string(data)), ",")
+		suffixes := map[string]string{"480p": "-sd", "720p": "", "1080p": "-fhd"}
+		for _, p := range profiles {
+			_, ok := suffixes[p]
 			if !ok || seen[p] {
 				return fmt.Errorf("invalid profile for %s: %q", user, p)
 			}
 			seen[p] = true
-			for _, ch := range channels {
+		}
+		for _, ch := range channels {
+			for _, p := range profiles {
+				suffix := suffixes[p]
 				id := ch.ID + suffix
 				if ep := endpoints[id]; ep != nil && (ep.Channel != ch || ep.Profile != p) {
 					return fmt.Errorf("duplicate output ID %s", id)
@@ -331,10 +338,17 @@ func parseChannelsFile(path string) ([]*Channel, map[string]*StreamEndpoint, []s
 	var epOrder []string
 
 	sc := bufio.NewScanner(f)
+	var epg string
 	lineNo := 0
 	for sc.Scan() {
 		lineNo++
 		line := strings.TrimSpace(sc.Text())
+		if strings.HasPrefix(line, "#EXTM3U") {
+			epg, err = readEPG(line)
+			if err != nil {
+				return nil, nil, nil, err
+			}
+		}
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
@@ -395,6 +409,14 @@ func parseChannelsFile(path string) ([]*Channel, map[string]*StreamEndpoint, []s
 			URL:      rawURL,
 			BaseURL:  &base,
 			Profiles: profiles,
+		}
+		ch.EPG = epg
+		if len(parts) == 6 {
+			a, e := attributes(parts[5])
+			if e != nil {
+				return nil, nil, nil, e
+			}
+			ch.Guide = guide(a)
 		}
 		channels = append(channels, ch)
 

@@ -10,7 +10,7 @@
 curl -fsSL https://github.com/jason-vr3/hls-prism/releases/latest/download/install.sh | sh
 ```
 
-安装完成后输入 **`hls-menu`**，按 **2** 导入频道，返回首页复制主用户订阅地址。
+安装完成后输入 **`hls-menu`**，按 **2 → 2** 添加单个 M3U8，或按 **2 → 5** 导入远程 [channels.m3u](config/channels.example.m3u)。按 **2 → 9** 导出上游清单。返回首页复制播放器订阅地址。
 
 <details>
 <summary>安装前准备</summary>

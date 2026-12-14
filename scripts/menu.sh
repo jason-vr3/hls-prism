@@ -46,7 +46,7 @@ check_project_files() (
     case $path in
       go.mod|scripts/menu.sh|scripts/install.sh|docker-compose.yml|menu.sh|hls-prism|prism.env|prism.env.bak|.env|.env.bak|previous-commit|.prism-complete|config/channels.conf|config/channels.conf.bak|config/channels.example.conf|config/tokens/.gitkeep) continue ;;
     esac
-    [[ $path =~ ^config/(tokens/[^/]+\.(txt|profiles)|channels-[^/]+\.m3u)$ ]] && continue
+    [[ $path =~ ^config/(tokens/[^/]+\.(txt|profiles)|channels(-[^/]+)?\.m3u)$ ]] && continue
     printf '发现未识别文件，请移出后重试：%s/%s\n' "$1" "$path"
     exit 1
   done
@@ -381,6 +381,34 @@ prism_cli() {
   fi
 }
 
+single_source() {
+  local address=$1 name group
+  [[ $address == http://* || $address == https://* ]] || { fail "请填写 HTTP(S) 直播地址"; exit 1; }
+  ask name "频道名称 [回车返回]: " nonempty || exit 130
+  ask group "分组 [回车默认 Live，:q 返回]: " || exit 130
+  [[ $name != *'|'* && $group != *'|'* && $group != *'"'* ]] || { fail "请检查名称和分组"; exit 1; }
+  printf '#EXTM3U\n#EXTINF:-1 group-title="%s",%s\n%s\n' "${group:-Live}" "$name" "$address" > "$work/input"
+}
+
+export_channels() (
+  set -eo pipefail
+  umask 077
+  local target="$CONFIG_DIR/channels.m3u" answer tmp
+  menu_header "导出上游 channels.m3u"
+  echo "将导出上游原始地址，每个频道一条。发布前请检查地址中是否含密钥。"
+  if [[ -e $target || -L $target ]]; then
+    [[ -f $target && ! -L $target ]] || { fail "目标不是普通文件"; exit 1; }
+    ask answer "输入 EXPORT 覆盖 $target，回车取消: " || exit 130
+    [[ $answer == EXPORT ]] || exit 130
+  fi
+  tmp=$(mktemp "$CONFIG_DIR/.export.XXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  prism_cli export > "$tmp"
+  grep -q '^#EXTINF:' "$tmp" || { fail "没有可导出的频道"; exit 1; }
+  mv -f "$tmp" "$target"
+  ok "已导出 $target"
+)
+
 import_channels() (
   set -eo pipefail
   umask 077
@@ -390,11 +418,8 @@ import_channels() (
   menu_header "频道管理 / 导入频道"
   case $kind in
     2)
-      ask address "直播源 HTTP(S) 地址 [回车或 0 返回]: " required || exit 130
-      ask name "频道名称 [回车返回]: " nonempty || exit 130
-      ask group "分组 [回车默认 Live，:q 返回]: " || exit 130
-      [[ -n $name && $name != *,* && $name != *'|'* && $group != *'|'* ]] || { fail "请检查名称和分组"; exit 1; }
-      printf '%s,#genre#\n%s,%s\n' "${group:-Live}" "$name" "$address" > "$work/input"
+      ask address "单个 M3U8 地址 [回车或 0 返回]: " required || exit 130
+      single_source "$address"
       ;;
     3)
       echo "粘贴 名称,URL 或 M3U，单独输入 END 完成，:q 返回"
@@ -413,11 +438,15 @@ import_channels() (
       head -c 4194305 "$file" > "$work/input"
       ;;
     5)
-      echo "  输入上游频道清单的直链（M3U / TXT / channels.conf），仅本次导入。"
-      echo "  单个直播源请返回选 2。地址明文显示，请注意隐私。"
+      echo "  输入 channels.m3u 或单个 M3U8 直链，兼容 TXT。仅本次导入。"
+      echo "  地址明文显示，请注意隐私。"
       ask address "清单网址 [回车、0 或 Ctrl+C 返回]: " required || exit 130
       [[ $address == http://* || $address == https://* ]] || { fail "请填写 HTTP(S) 直链"; exit 1; }
       curl -fsSL --proto '=http,https' --proto-redir '=http,https' --max-time 25 --max-filesize 4194304 "$address" -o "$work/input"
+      if grep -q '^[[:space:]]*#EXT-X-' "$work/input"; then
+        echo "检测到单个 HLS 播放清单，将使用原网址添加频道。"
+        single_source "$address"
+      fi
       ;;
   esac
   menu_header "频道管理 / 导入方式"
@@ -919,15 +948,16 @@ submenu_status() {
 submenu_channel() {
   while true; do
     menu_header "频道管理"
-    printf '  %s\n' '1) 查看频道' '2) 单频道添加' '3) 批量粘贴' '4) 本地文件' \
-      '5) 远程订阅（导入频道清单）' '6) 编辑或删除' '7) 测试上游' '8) 测试播放' '0) 返回主菜单'
-    ask o "请选择 [0-8]: " || return
+    printf '  %s\n' '1) 查看频道' '2) 单频道添加（M3U8）' '3) 批量粘贴' '4) 本地文件' \
+      '5) 远程订阅（M3U / M3U8）' '6) 编辑或删除' '7) 测试上游' '8) 测试播放' '9) 导出上游 channels.m3u' '0) 返回主菜单'
+    ask o "请选择 [0-9]: " || return
     case "$o" in
       1) show_channels ;;
       2|3|4|5) run_form import_channels "$o" ;;
       6) edit_channels ;;
       7) test_upstream ;;
       8) test_downstream ;;
+      9) run_form export_channels ;;
       0) return ;;
       *) warn "无效选项"; sleep 1 ;;
     esac
@@ -1364,7 +1394,7 @@ status_panel() {
   fi
 
   clear 2>/dev/null || true
-  echo -e "${C_BOLD}━━━━ HLS-Prism v2.3.7 · hls-menu ━━━━${C_RESET}"
+  echo -e "${C_BOLD}━━━━ HLS-Prism v2.4.0 · hls-menu ━━━━${C_RESET}"
   echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
   echo " 安装方式：$mode"
   echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"

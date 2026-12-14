@@ -1,0 +1,5 @@
+#EXTM3U x-tvg-url="https://example.org/epg.xml"
+#EXTINF:-1 tvg-id="ch76" tvg-name="频道一" tvg-logo="https://example.org/76.png" group-title="香港频道",频道一
+https://example.org/live/76/master.m3u8
+#EXTINF:-1 tvg-id="ch77" group-title="香港频道",频道二
+https://example.org/live/77/master.m3u8

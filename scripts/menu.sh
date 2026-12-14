@@ -33,23 +33,24 @@ check_project_files() (
   set -eo pipefail
   cd "$1" || exit 1
   if [[ -d .git ]]; then
-    changes=$(git status --porcelain -uno) || exit 1
+    changes=$(git status --porcelain -uno | sed '/^ D config\/channels\.example\.m3u$/d') || exit 1
     [[ $(git rev-parse --show-toplevel) == "$1" && -z $changes ]] ||
-      { echo "项目有本地修改，请先保存并核对"; exit 1; }
+      { echo "项目有本地修改，请先保存并核对" >&2; exit 1; }
     git ls-files --others -z
   else
     find . ! -type d -print0
   fi | while IFS= read -r -d '' path; do
     path=${path#./}
+    original=$path
     [[ ! -L $path ]] || { echo "发现链接，请核对 $1/$path"; exit 1; }
     if [[ $path =~ ^\.prism-(snapshot|backup)\.[[:alnum:]]{6}/(.+)$ ]]; then
       path=${BASH_REMATCH[2]}
     fi
     case $path in
-      go.mod|scripts/menu.sh|scripts/install.sh|docker-compose.yml|menu.sh|hls-prism|prism.env|prism.env.bak|.env|.env.bak|previous-commit|.prism-complete|config/channels.conf|config/channels.conf.bak|config/channels.example.conf|config/tokens/.gitkeep) continue ;;
+      go.mod|scripts/menu.sh|scripts/install.sh|docker-compose.yml|menu.sh|hls-prism|prism.env|prism.env.bak|.env|.env.bak|previous-commit|.prism-complete|config/channels.conf|config/channels.conf.bak|config/channels.example.conf|config/channels.example.m3u|config/tokens/.gitkeep) continue ;;
     esac
     [[ $path =~ ^config/(tokens/[^/]+\.(txt|profiles)|channels(-[^/]+)?\.m3u)$ ]] && continue
-    printf '发现未识别文件，请移出后重试：%s/%s\n' "$1" "$path"
+    printf '发现未识别文件，请移出后重试：%s/%s\n' "$1" "$original"
     exit 1
   done
 )
@@ -104,8 +105,8 @@ report_docker() (
   for kind in 容器 网络 卷 镜像; do
     if rows=$(case $kind in
       容器) docker ps -a --format '{{.Names}}' | awk -v n="${CONTAINER:-hls-prism}" '$0==n' ;;
-      网络) docker network ls --format '{{.Name}}' | awk '/^hls-prism(_|$)/' ;;
-      卷) docker volume ls --format '{{.Name}}' | awk '/^hls-prism(_|$)/' ;;
+      网络) docker network ls --format '{{.Name}}' | awk '/^hls-prism(-docker)?(_|$)/' ;;
+      卷) docker volume ls --format '{{.Name}}' | awk '/^hls-prism(-docker)?(_|$)/' ;;
       镜像) project_images ;;
     esac); then
       printf '%s：%s\n' "$kind" "${rows:-未发现匹配项}"
@@ -118,7 +119,7 @@ report_docker() (
 report_removal() {
   local path
   echo "卸载复查（仅检查标准路径和项目名称）"
-  for path in "$@" /usr/local/bin/hls-menu /usr/bin/hls-menu /usr/local/bin/hls-prism-menu /usr/local/bin/hls-prism \
+  for path in "$@" /usr/local/bin/hls-menu /usr/bin/hls-menu /usr/local/bin/hls-docker-menu /usr/bin/hls-docker-menu /usr/local/bin/hls-prism-menu /usr/local/bin/hls-prism \
       /etc/systemd/system/hls-prism.service /etc/init.d/hls-prism; do
     if [[ -e $path || -L $path ]]; then echo "仍存在 $path"; else echo "已不存在 $path"; fi
   done
@@ -188,7 +189,7 @@ remove_trees() {
   cd / || return 1
   for dir in "${trees[@]}"; do
     verify_tree "$dir" || return 1
-    for link in /usr/local/bin/hls-menu /usr/bin/hls-menu /usr/local/bin/hls-prism-menu /usr/local/bin/hls-prism; do
+    for link in /usr/local/bin/hls-menu /usr/bin/hls-menu /usr/local/bin/hls-docker-menu /usr/bin/hls-docker-menu /usr/local/bin/hls-prism-menu /usr/local/bin/hls-prism; do
       [[ -L $link ]] || continue
       target=$(readlink "$link") || return 1
       case $target in
@@ -207,13 +208,14 @@ remove_trees() {
 }
 
 # Old menus can leave a checkout after they remove the service and shortcut.
-if [[ ${1:-} == --purge-leftovers ]]; then
+purge_leftovers() (
   set -eo pipefail
   [[ $EUID == 0 ]] || { echo "请以 root 执行"; exit 1; }
-  BACKEND=${PRISM_BACKEND:-baremetal}
+  BACKEND=${PRISM_BACKEND:-${BACKEND:-baremetal}}
   if [[ $BACKEND == docker ]]; then
-    base=$(cd "${PRISM_PROJECT_DIR:-$PWD}" && pwd -P)
+    base=$(cd "${PRISM_PROJECT_DIR:-${DOCKER_DIR:-$PWD}}" && pwd -P)
     DOCKER_DIR=$base
+    [[ -f $base/docker-compose.yml && ! -e $base/prism.env ]] || { echo "请核实 Docker 目录"; exit 1; }
     if docker compose version >/dev/null 2>&1; then compose_cmd=(docker compose); else compose_cmd=(docker-compose); fi
     prism_compose() { (cd "$base" && "${compose_cmd[@]}" "$@"); }
     remaining=$(prism_compose ps -a -q hls-prism)
@@ -222,7 +224,13 @@ if [[ ${1:-} == --purge-leftovers ]]; then
     [[ ! -e /etc/systemd/system/hls-prism.service && ! -e /etc/init.d/hls-prism &&
        ! -e /usr/local/bin/hls-prism ]] || { echo "请先使用 --uninstall 卸载"; exit 1; }
     base=/root/hls-prism
-    if [[ -d /opt/hls-prism/config ]]; then base=/opt/hls-prism; fi
+    if [[ -d /opt/hls-prism/config ]]; then
+      [[ ! -d $base ]] || { echo "检测到多个目录，请先核实"; exit 1; }
+      base=/opt/hls-prism
+    fi
+    for proc in /proc/[0-9]*/exe; do
+      case $(readlink "$proc" 2>/dev/null || true) in "$base/hls-prism"|"$base/hls-prism (deleted)") echo "裸机进程仍在运行"; exit 1 ;; esac
+    done
   else
     exit 1
   fi
@@ -233,12 +241,21 @@ if [[ ${1:-} == --purge-leftovers ]]; then
   [[ $answer == 'DELETE ALL' ]] || exit 0
   if [[ $BACKEND == docker ]]; then prism_compose down; fi
   remove_trees
-  exit 0
+)
+if [[ ${1:-} == --purge-leftovers ]]; then
+  purge_leftovers; exit $?
 fi
 
 # Compose follows its project; native upgrades follow the registered service.
 project=$(cd "${PRISM_PROJECT_DIR:-$ROOT_DIR}" && pwd -P) || exit 1
 BACKEND=${PRISM_BACKEND:-}
+menu_command=hls-menu
+if [[ $project == /root/hls-prism-docker ]]; then
+  [[ ! -e $project/prism.env && $BACKEND != baremetal ]] || { echo "Docker 目录与裸机配置冲突"; exit 1; }
+  BACKEND=docker
+  menu_command=hls-docker-menu
+  CONTAINER=hls-prism-docker
+fi
 if [[ -z $BACKEND ]]; then
   if [[ -f $project/docker-compose.yml && ! -f $project/prism.env ]] &&
      { [[ -f $project/.env ]] || [[ $(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$CONTAINER" 2>/dev/null) == "$project" ]]; }; then
@@ -254,6 +271,9 @@ case "$BACKEND" in
     [[ -f $DOCKER_DIR/docker-compose.yml ]] || { echo "请进入原 Compose 项目目录"; exit 1; }
     ENV_FILE=$DOCKER_DIR/.env
     if [[ -f $ENV_FILE ]]; then set -a; . "$ENV_FILE"; set +a; fi
+    if [[ $project == /root/hls-prism-docker ]]; then
+      export PRISM_CONTAINER=hls-prism-docker COMPOSE_PROJECT_NAME=hls-prism-docker
+    fi
     CONFIG_DIR=$DOCKER_DIR/config
     ;;
   baremetal)
@@ -267,7 +287,11 @@ case "$BACKEND" in
       PRISM_BIN=/usr/local/bin/hls-prism
     fi
     ENV_FILE=$INSTALL_DIR/prism.env
-    [[ -f $ENV_FILE ]] || { echo "缺少服务配置 $ENV_FILE，请检查安装状态"; exit 1; }
+    if [[ ! -f $ENV_FILE ]]; then
+      echo "缺少服务配置 $ENV_FILE，仅允许检查残留"
+      [[ $project == "$INSTALL_DIR" ]] || exit 1
+      purge_leftovers; exit $?
+    fi
     . "$ENV_FILE"
     CONFIG_DIR=${CONFIG_DIR:-$INSTALL_DIR/config}
     ;;
@@ -503,7 +527,11 @@ svc_running() {
   elif command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
     systemctl is-active hls-prism.service >/dev/null 2>&1
   else
-    pgrep -x hls-prism >/dev/null 2>&1
+    local proc
+    for proc in /proc/[0-9]*/exe; do
+      [[ $proc -ef $PRISM_BIN ]] && return 0
+    done
+    return 1
   fi
 }
 
@@ -821,6 +849,11 @@ change_port_menu() {
   case "$np" in ''|*[!0-9]*|0*|??????*|19090) fail "请输入有效端口，避开管理端口 19090"; pause; return;; esac
   if [ "$np" -lt 1 ] || [ "$np" -gt 65535 ]; then fail "端口范围 1-65535"; pause; return; fi
   if [ "$np" = "$RELAY_PORT" ]; then warn "已经是 $np，不用改"; pause; return; fi
+  local peer=/root/hls-prism-docker/.env
+  [[ $BACKEND != docker ]] || peer=/root/hls-prism/prism.env
+  if grep -qx "RELAY_PORT=$np" "$peer" 2>/dev/null; then
+    fail "端口 $np 已配置给另一实例"; pause; return
+  fi
   if command -v ss >/dev/null 2>&1 && ss -tln 2>/dev/null | grep -Eq ":${np}[[:space:]]"; then
     fail "端口 $np 已被占用，请换一个端口"
     pause; return
@@ -1071,15 +1104,15 @@ backup_menu() (
   fi
 )
 
-shortcut=/usr/local/bin/hls-menu
+shortcut=/usr/local/bin/$menu_command
 if [[ :$PATH: != *:/usr/local/bin:* && :$PATH: == *:/usr/bin:* ]]; then
-  shortcut=/usr/bin/hls-menu
+  shortcut=/usr/bin/$menu_command
 fi
 old_shortcut=/usr/local/bin/hls-prism-menu
 
 shortcut_ready() {
   local resolved
-  resolved=$(command -v hls-menu) || return 1
+  resolved=$(command -v "$menu_command") || return 1
   [[ -x $resolved && $resolved -ef $1 ]] && command -v bash >/dev/null
 }
 
@@ -1098,7 +1131,7 @@ install_shortcut() {
   if [[ -L $old_shortcut && $old_shortcut -ef $target ]]; then
     rm -f "$old_shortcut"
   fi
-  ok "管理命令：hls-menu"
+  ok "管理命令：$menu_command"
 }
 
 uninstall_menu() {
@@ -1106,9 +1139,11 @@ uninstall_menu() {
   menu_header "卸载软件"
   echo "  1) 卸载服务，保留项目、配置和用户"
   echo "  2) 彻底卸载，删除整个项目目录及用户数据"
+  echo "  3) 检查并清理已移除服务的残留"
   zero_option 返回
   ask choice "请选择: " || return
   case $choice in
+    3) purge_leftovers; [[ -d $project ]] || exit 0; pause ;;
     1) maintenance_menu remove ;;
     2) maintenance_menu purge ;;
   esac
@@ -1146,7 +1181,8 @@ maintain_prism() (
     base=$DOCKER_DIR
     menu=$base/scripts/menu.sh
     cid=$(prism_compose ps -a -q hls-prism)
-    [[ -n $cid && $(docker inspect -f '{{.Id}}' "$cid") == "$(docker inspect -f '{{.Id}}' "$CONTAINER")" ]] ||
+    [[ -n $cid ]] || { fail "容器不存在，请选 7 → 3 检查残留"; exit 1; }
+    [[ $(docker inspect -f '{{.Id}}' "$cid") == "$(docker inspect -f '{{.Id}}' "$CONTAINER")" ]] ||
       { fail "请从原 Compose 项目目录操作对应容器"; exit 1; }
     container_id=$(docker inspect -f '{{.Id}}' "$cid")
     mount=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/config"}}{{.Source}}{{end}}{{end}}' "$cid")
@@ -1159,7 +1195,7 @@ maintain_prism() (
     fi
     binary=${PRISM_BIN:-$binary}
     [[ $EUID == 0 && -x $binary && -f $ENV_FILE && -f $menu ]] ||
-      { fail "请以 root 操作官方裸机安装"; exit 1; }
+      { fail "裸机安装不完整，请以 root 选择 7 → 3 检查残留"; exit 1; }
     if [[ -f $unit && -d /run/systemd/system ]]; then
       grep -Fqx "ExecStart=$binary serve" "$unit" || exit 1
       grep -Fqx "EnvironmentFile=$ENV_FILE" "$unit" || exit 1
@@ -1167,7 +1203,7 @@ maintain_prism() (
     elif [[ -x $init ]] && grep -Fq "$binary" "$init" && grep -Fq "$ENV_FILE" "$init"; then
       manager=procd
     else
-      fail "未找到匹配的服务文件"; exit 1
+      fail "未找到匹配的服务文件，请选 7 → 3 检查残留"; exit 1
     fi
   fi
   echo "当前实例 $BACKEND  $base"
@@ -1198,7 +1234,7 @@ maintain_prism() (
       git -C "$repo" status --short --branch --untracked-files=no
       [[ $(git -C "$repo" branch --show-current) == main ]] ||
         { fail "仅支持自动同步 main 分支"; exit 1; }
-      [[ -z $(git -C "$repo" status --porcelain --untracked-files=no) ]] ||
+      [[ -z $(git -C "$repo" status --porcelain --untracked-files=no | sed '/^ D config\/channels\.example\.m3u$/d') ]] ||
         { fail "检测到本地修改，请先保存并处理差异"; exit 1; }
     fi
     prism_cli version
@@ -1232,7 +1268,7 @@ maintain_prism() (
       rm -f "$binary"
       if [[ $menu == "$base/menu.sh" ]]; then rm -f "$menu"; fi
     fi
-    for link in /usr/local/bin/hls-menu /usr/bin/hls-menu "$old_shortcut"; do
+    for link in /usr/local/bin/hls-menu /usr/bin/hls-menu /usr/local/bin/hls-docker-menu /usr/bin/hls-docker-menu "$old_shortcut"; do
       if [[ -L $link && $(readlink "$link") == "$menu" ]]; then rm -f "$link"; fi
     done
     if [[ $action == purge ]]; then
@@ -1413,7 +1449,7 @@ status_panel() {
   fi
 
   clear 2>/dev/null || true
-  echo -e "${C_BOLD}━━━━ HLS-Prism v2.4.2 · hls-menu ━━━━${C_RESET}"
+  echo -e "${C_BOLD}━━━━ HLS-Prism v2.5.0 · ${menu_command} ━━━━${C_RESET}"
   echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
   echo " 安装方式：$mode"
   echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"
@@ -1477,7 +1513,7 @@ fi
 menu_hint() {
   [[ -f $command_target && -f $ENV_FILE ]] || return 0
   if shortcut_ready "$command_target"; then
-    echo "再次进入管理菜单：hls-menu"
+    echo "再次进入管理菜单：$menu_command"
   else
     printf '再次进入管理菜单：bash %q\n' "$command_target"
   fi

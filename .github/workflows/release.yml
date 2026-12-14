@@ -23,6 +23,7 @@ jobs:
       - run: bash scripts/verify.sh
       - run: bash scripts/test-layout.sh
       - run: bash scripts/test-setup.sh
+      - run: bash scripts/test-dual.sh
       - name: Check subscriptions in an isolated Linux container
         run: |
           work=$(mktemp -d)

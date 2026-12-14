@@ -2,7 +2,7 @@ services:
   hls-prism:
     image: ghcr.io/jason-vr3/hls-prism:latest
     build: .
-    container_name: hls-prism
+    container_name: ${PRISM_CONTAINER:-hls-prism}
     restart: unless-stopped
     ports:
       - "${RELAY_PORT:-8080}:8080"

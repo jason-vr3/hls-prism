@@ -9,7 +9,7 @@ project=$work/project
 mkdir -p "$project/scripts" "$project/config" "$work/units" "$work/bin" "$work/release"
 export PATH="$work/bin:$PATH"
 cp go.mod "$project/"
-cp config/channels.example.conf "$project/config/"
+cp config/channels.example.{conf,m3u} "$project/config/"
 # Keep every service path inside this fixture, including command shortcuts.
 sed -e "s|/root/hls-prism|$project|g" -e "s|/opt/hls-prism|$work/legacy|g" -e "s|/usr/local/bin|$work/bin|g" -e "s|/usr/bin|$work/sysbin|g" -e "s|/etc/systemd/system|$work/units|g" \
     -e "s|/run/systemd/system|$work/units|g" -e "s|/etc/init.d|$work/init|g" \
@@ -42,7 +42,7 @@ cat > "$project/hls-prism" <<'EOF'
 #!/bin/sh
 case $1 in
   import|export) exec "$FIXTURE/importer" "$@" ;;
-  version) echo "hls-prism v2.4.2" ;;
+  version) echo "hls-prism v2.5.0" ;;
   stats)
     if [ -n "$LEGACY_STATS" ]; then
       [ "$2" != --menu ] || exit 2
@@ -61,16 +61,16 @@ EOF
 chmod +x "$work/bin/"* "$project/hls-prism" "$project/scripts/menu.sh"
 cp "$project/scripts/menu.sh" "$work/release/"
 cp "$project/hls-prism" "$work/release/hls-prism-linux-amd64"
-echo v2.4.2 > "$work/release/version.txt"
+echo v2.5.0 > "$work/release/version.txt"
 (cd "$work/release" && sha256sum menu.sh hls-prism-* version.txt > checksums.txt)
 git init -q -b main "$project"
-git -C "$project" add scripts go.mod
+git -C "$project" add scripts go.mod config/channels.example.m3u
 git -C "$project" -c user.name=test -c user.email=test@example.org commit -qm baseline
 git clone -q "$project" "$work/upstream"
 echo updated > "$work/upstream/updated"
 git -C "$work/upstream" add updated
 git -C "$work/upstream" -c user.name=test -c user.email=test@example.org commit -qm release
-git -C "$work/upstream" tag v2.4.2
+git -C "$work/upstream" tag v2.5.0
 for invalid in 'hls-menu # menu' 0 65536 19090; do
   if RELAY_PORT="$invalid" sh "$project/scripts/install.sh" </dev/null; then exit 1; fi
   test ! -e "$project/prism.env"
@@ -194,6 +194,7 @@ printf '2\nNO\n' | "$work/bin/hls-menu" --uninstall || true
 test -f "$work/legacy/config/tokens/main.txt"
 cp "$project/scripts/menu.sh" "$work/cleanup.sh"
 touch "$work/unrelated"
+test -f "$(find "$work/legacy" "$project" -path '*/.prism-backup.*/config/channels.example.m3u' -print -quit)"
 touch "$project/personal.bak"
 if printf '2\nDELETE ALL\n' | "$work/bin/hls-menu" --uninstall; then exit 1; fi
 test -f "$project/personal.bak" && test -f "$work/legacy/prism.env" || exit 1
@@ -220,7 +221,9 @@ cp go.mod "$project/"
 cp "$work/cleanup.sh" "$project/scripts/menu.sh"
 printf '0' | PRISM_BACKEND=docker bash "$project/scripts/menu.sh" > "$work/log" 2>&1 && exit 1
 touch "$project/docker-compose.yml" "$project/.env"
-mkdir -p "$project/config/tokens"
+mkdir -p "$project/config/tokens" "$project/.prism-backup.abc123/config"
+cp config/channels.example.m3u "$project/.prism-backup.abc123/config/"
+cp config/channels.example.m3u "$project/config/"
 printf '0' | bash "$project/scripts/menu.sh" > "$work/log"
 grep -Fq "$project/config" "$work/log"
 for item in {1..8}; do grep -q "^  $item)" "$work/log"; done

@@ -17,7 +17,7 @@ if [ "$1" = --exec-path ]; then echo "$FIXTURE/bin"; exit 0; fi
 [ "$1" = clone ]
 case "$3" in "$FIXTURE/project"|"$FIXTURE/project-docker") ;; *) exit 1 ;; esac
 mkdir "$3/config" "$3/scripts"
-cp .env.example "$3/"
+cp .env.example docker-compose.bridge.yml "$3/"
 cp config/channels.example.conf "$3/config/"
 printf 'echo "$RELAY_HOST:$RELAY_PORT:$CACHE_MB" > "$FIXTURE/native"\n' > "$3/scripts/install.sh"
 printf 'echo "$PRISM_BACKEND $1" > "$FIXTURE/shortcut"\n' > "$3/scripts/menu.sh"
@@ -27,7 +27,9 @@ cat > "$work/bin/docker" <<'EOF'
 case "$*" in
   'info --format {{.DockerRootDir}}') echo "$FIXTURE" ;;
   'compose version') [ -z "${NO_PLUGIN:-}" ] || [ -e "$FIXTURE/plugin" ] ;;
-  'compose pull') exit 0 ;;
+  'network ls -q --no-trunc') if [ -n "${BRIDGE_TAKEN:-}" ]; then echo occupied; fi ;;
+  'network inspect '*) echo "bridge unrelated br-hls-prism" ;;
+  'compose pull') [ "$COMPOSE_FILE" = docker-compose.yml:docker-compose.bridge.yml ] ;;
   'ps -a --format {{.Names}}') [ -z "${DAEMON_OFF:-}" ] || exit 1; echo "${CONFLICT:-other}" ;;
   'compose up -d --no-build') [ -z "${FAIL_UP:-}" ] ;;
   'compose exec -T hls-prism hls-prism stats --json') echo '{"channels":0}' ;;
@@ -91,6 +93,9 @@ if printf '1\nhost;bad\n\n' | sh "$work/setup.sh"; then exit 1; fi
 if printf '1\nhost\n19090\n' | sh "$work/setup.sh"; then exit 1; fi
 if printf '2\n' | CONFLICT=hls-prism sh "$work/setup.sh"; then exit 1; fi
 test ! -e "$work/project"
+if printf '2\n' | BRIDGE_TAKEN=1 sh "$work/setup.sh" > "$work/blocked" 2>&1; then exit 1; fi
+grep -q '固定网桥已被占用' "$work/blocked"
+test ! -d "$work/project-docker"
 printf '1\ntv.example.com\n\n' | sh "$work/setup.sh"
 grep -Fxq 'tv.example.com:8080:128' "$work/native"
 if sh "$work/setup.sh" </dev/null; then exit 1; fi
@@ -150,6 +155,7 @@ grep -Fxq 'RELAY_HOST=192.168.1.1' "$work/project-docker/.env"
 grep -Fxq 'RELAY_PORT=65444' "$work/project-docker/.env"
 grep -Fxq 'CACHE_MB=32' "$work/project-docker/.env"
 grep -Fxq 'docker --install-command' "$work/shortcut"
+grep -Fxq 'COMPOSE_FILE=docker-compose.yml:docker-compose.bridge.yml' "$work/project-docker/.env"
 grep -Fxq 'PRISM_CONTAINER=hls-prism-docker' "$work/project-docker/.env"
 test -f "$work/project/prism.env"
 rm "$work/bin/hls-menu" "$work/project/prism.env"

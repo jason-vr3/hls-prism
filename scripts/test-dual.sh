@@ -23,9 +23,16 @@ printf 'RELAY_PORT=30880\nCONFIG_DIR=%s/config\n' "$native" > "$native/prism.env
 CONFIG_DIR="$native/config" LISTEN_ADDR=127.0.0.1:30880 "$native/hls-prism" serve > "$work/native.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" || true; if [[ -d $dock ]]; then (cd "$dock" && docker compose down); fi' EXIT
-printf 'RELAY_PORT=30881\nCOMPOSE_PROJECT_NAME=hls-prism-docker\nPRISM_CONTAINER=hls-prism-docker\n' > "$dock/.env"
+cp docker-compose.bridge.yml "$dock/"
+printf 'COMPOSE_FILE=docker-compose.yml:docker-compose.bridge.yml\nRELAY_PORT=30881\nCOMPOSE_PROJECT_NAME=hls-prism-docker\nPRISM_CONTAINER=hls-prism-docker\n' > "$dock/.env"
 sed -i 's|ghcr.io/jason-vr3/hls-prism:latest|prism-dual-test|' "$dock/docker-compose.yml"
 (cd "$dock" && docker compose up -d --no-build --pull never)
+test -d /sys/class/net/br-hls-prism/bridge
+sed -e "s|/etc/openwrt_release|$work/openwrt_release|g" -e 's/$(id -u)/0/g' scripts/setup.sh > "$work/wizard"
+touch "$work/openwrt_release"
+sh "$work/wizard" --network-check | tee "$work/network-log"
+grep -Fq '当前网桥 br-hls-prism ' "$work/network-log"
+grep -q '30881' "$work/network-log"
 for dir in "$native" "$dock"; do bash "$dir/scripts/menu.sh" --install-command; done
 [[ $work/bin/hls-menu -ef $native/scripts/menu.sh && $work/bin/hls-docker-menu -ef $dock/scripts/menu.sh ]]
 docker exec hls-prism-docker hls-prism stats --json >/dev/null
@@ -41,6 +48,7 @@ docker exec hls-prism-docker hls-prism stats --json >/dev/null
 printf '2\nDELETE ALL\n' | hls-docker-menu --uninstall
 [[ ! -d $dock && ! -L $work/bin/hls-docker-menu && -L $work/bin/hls-menu ]]
 "$native/hls-prism" stats --json >/dev/null
+test ! -d /sys/class/net/br-hls-prism
 echo "Dual deployment checks passed"
 
 # Repeat with an old Docker checkout. Fail the first start to test rollback.
@@ -57,6 +65,8 @@ echo RELAY_PORT=30882 > "$legacy/.env"
 touch "$legacy/config/channels.conf"
 echo keep > "$legacy/config/tokens/main.txt"
 (cd "$legacy" && docker compose up -d --no-build --pull never)
+sh "$work/wizard" --network-check > "$work/legacy-log"
+grep -Eq '当前网桥 br-[a-f0-9]{12} ' "$work/legacy-log"
 bash "$legacy/scripts/menu.sh" --install-command
 docker() {
   if [[ $PWD == *-docker && $1 == compose && $2 == up ]]; then return 1; fi

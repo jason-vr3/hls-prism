@@ -1,0 +1,6 @@
+# Selected by the installer only for new deployments.
+networks:
+  default:
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: br-hls-prism

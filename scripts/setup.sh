@@ -167,9 +167,131 @@ router_start() (
   done
   ok 'Docker 已启动。'
 )
+# Use the live network ID for old installations and driver_opts for named bridges.
+bridge_table() (
+  ids=$(docker network ls -q --no-trunc) || exit 1
+  for id in $ids; do
+    row=$(docker network inspect -f '{{.Driver}} {{.Name}} {{with .Options}}{{with index . "com.docker.network.bridge.name"}}{{.}}{{end}}{{end}}' "$id") || exit 1
+    IFS=' ' read -r driver net dev <<EOF
+$row
+EOF
+    [ "$driver" = bridge ] || continue
+    if [ -z "$dev" ]; then
+      if [ "$net" = bridge ]; then dev=docker0; else dev=br-$(printf '%.12s' "$id"); fi
+    fi
+    printf '%s %s %s\n' "$id" "$net" "$dev"
+  done
+)
+
+check_new_bridge() {
+  [ ! -e /sys/class/net/br-hls-prism ] || stop "网桥 br-hls-prism 已存在，请核对原实例。不会接管现有设备。"
+  bridges=$(bridge_table) || stop "无法检查 Docker 网桥，已停止安装。"
+  if printf '%s\n' "$bridges" | awk '$2=="hls-prism-docker_default" || $3=="br-hls-prism" {found=1} END{exit !found}'; then
+    stop "项目网络或固定网桥已被占用。请先核对原实例及残留网络。"
+  fi
+  if is_router && uci -q show firewall 2>/dev/null | grep -Eq "\\.device=.*'br-hls-prism'"; then
+    warn '防火墙已有 br-hls-prism 记录。重用名称可能立即继承访问权限，请先核对涵盖设备和通信规则。'
+    printf '确认沿用该设备名称？[y/N] '
+    IFS= read -r answer || exit 1
+    case "$answer" in y|Y) ;; *) stop '已取消安装。' ;; esac
+  fi
+}
+
+# Only emit zone/device associations and an explicit docker-to-wan forwarding.
+firewall_summary() {
+  uci -q show firewall | awk '
+    { split($1,k,"[.]"); s=k[2]; f=k[3]; sub(/=.*/,"",f); sub(/=.*/,"",s)
+      sub(/^[^=]*=/,""); gsub(/\047/,"")
+      if (f=="") type[s]=$0
+      if (f=="name") name[s]=$0
+      if (f=="device") dev[s]=$0
+      if (f=="src") src[s]=$0
+      if (f=="dest") dst[s]=$0
+      if (f=="enabled") enabled[s]=$0 }
+    END { for (s in type) {
+      if (type[s]=="zone") {
+        print "zone",name[s]
+        n=split(dev[s],a," "); for(i=1;i<=n;i++) print "device",name[s],a[i]
+      }
+      if(type[s]=="forwarding" && src[s]=="docker" && dst[s]=="wan" && enabled[s] !~ /^(0|false|off|no)$/) print "forward"
+    }}'
+}
+
+stale_bridges() (
+  [ -d /sys/class/net ] || { warn '无法读取系统网卡，跳过失效检测。'; exit 0; }
+  refs=$(uci -q show network 2>/dev/null) || { warn '无法核对系统网络配置，跳过失效检测。'; exit 0; }
+  candidates=$(printf '%s\n' "$fw" | awk '$1=="device" && ($3=="br-hls-prism" || (length($3)==15 && $3~/^br-[0-9a-f]+$/)){print $2,$3}')
+  count=0
+  while read -r zone dev; do
+    [ -n "$dev" ] || continue
+    [ ! -e "/sys/class/net/$dev" ] || continue
+    if printf '%s\n' "$bridges" | awk -v d="$dev" '$3==d {ok=1} END{exit !ok}'; then continue; fi
+    if printf '%s\n' "$refs" | grep -Fq "$dev"; then continue; fi
+    warn "疑似失效：$dev（区域 $zone）。请核对用途，未删除。"
+    count=$((count+1))
+  done <<EOF
+$candidates
+EOF
+  if [ "$count" = 0 ]; then echo '未发现疑似失效的 Docker 网桥记录。'; fi
+)
+
+luci_help() {
+  echo 'LuCI：网络 → 防火墙 → docker 区域 → 编辑 → 高级设置 → 涵盖设备'
+  echo '仅在确认区域权限合适后勾选实际网桥，保存并应用。不要勾选所有网桥。'
+  echo '容器访问上游：检查 docker → wan 转发及 DNS。下游 502 无需新增 WAN 入站规则。'
+  echo '播放器访问：网络 → 防火墙 → 通信规则（Traffic Rules）→ 添加'
+  echo '仅在访问被拦截时添加。名称 HLS-Prism，协议 TCP，源区域选受信 LAN 或 VPN，限制源 IP。'
+  echo '转发到容器时，目标区域 docker，目标 IP 填当前容器 IP，DNAT 后目标端口 8080，动作接受。'
+  echo '若流量实际终止在路由器，目标选本设备，端口填宿主机发布端口。按实际路径二选一。'
+  echo '保存并应用，回到通信规则页核对启用状态。不要开放管理端口 19090 或对整个 WAN 放行。'
+}
+
+router_network() (
+  echo '━━━━ Docker 网桥与防火墙（只读）━━━━'
+  if bridges=$(bridge_table 2>/dev/null); then live=yes
+  else live=no; warn '无法完整读取 Docker 网络，不判定失效。'; fi
+  fw=$(firewall_summary 2>/dev/null) || fw=
+  if [ -z "$fw" ]; then warn '无法读取防火墙区域，跳过 UCI 检查。'
+  else
+    if printf '%s\n' "$fw" | grep -qx forward; then ok 'UCI 已配置 docker → wan 转发'
+    else warn '未见显式 docker → wan 转发，其他规则仍可能放行。'; fi
+  fi
+  if [ "$live" = yes ]; then
+    found=no
+    for instance in hls-prism-docker hls-prism; do
+      rows=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{println .NetworkID .IPAddress}}{{end}}' "$instance" 2>/dev/null) || continue
+      ports=$(docker port "$instance" 8080/tcp 2>/dev/null) || ports=
+      printf '  %s  发布地址 %s → 容器 8080/tcp\n' "$instance" "${ports:-未知}"
+      while read -r id ip; do
+        [ -n "$id" ] || continue
+        dev=$(printf '%s\n' "$bridges" | awk -v id="$id" '$1==id {print $3}')
+        [ -n "$dev" ] || continue
+        found=yes
+        printf '  当前网桥 %s  容器 IP %s\n' "$dev" "${ip:-未知}"
+        if [ -n "$fw" ]; then
+          zones=$(printf '%s\n' "$fw" | awk -v d="$dev" '$1=="device" && $3==d {print $2}')
+          if [ -n "$zones" ]; then echo "  涵盖设备所在区域：$zones"
+          else warn "未见明确涵盖 $dev 的设备记录，请核对逻辑接口、通配符和实际转发。"; fi
+        fi
+      done <<EOF
+$rows
+EOF
+    done
+    if [ "$found" = no ]; then warn '未识别到运行中的项目网桥。全新安装默认 br-hls-prism。'; fi
+    if [ -n "$fw" ]; then stale_bridges; fi
+  fi
+  if [ "${1:-}" = cleanup ]; then
+    echo '卸载不修改防火墙。若不再使用，请手动复核上述设备及专用通信规则，仅移除自己确认不再使用的条目。'
+    echo '网络 → 防火墙 → docker 区域 → 编辑 → 高级设置 → 涵盖设备'
+    echo '网络 → 防火墙 → 通信规则 → 核对来源、目标和端口。保留共享规则和其他容器。'
+  else
+    luci_help
+  fi
+)
+
 router_menu() {
   while :; do
-    printf '\n━━━━ OpenWrt 环境管理 ━━━━\n  1) 检测系统及运行环境\n  2) 安装缺失的基础依赖\n  3) 安装 Docker 和 Compose\n  4) 启动 Docker 服务\n  5) 检查 Docker 存储目录\n\n  \033[33m0) 返回主菜单\033[0m\n请选择 [0-5]: '
+    printf '\n━━━━ OpenWrt 环境管理 ━━━━\n  1) 检测系统及运行环境\n  2) 安装缺失的基础依赖\n  3) 安装 Docker 和 Compose\n  4) 启动 Docker 服务\n  5) 检查 Docker 存储目录\n  6) 网桥检测与防火墙指引（只读）\n\n  \033[33m0) 返回主菜单\033[0m\n请选择 [0-6]: '
     IFS= read -r action || exit 0
     printf '\n'
     case "$action" in
@@ -178,6 +300,7 @@ router_menu() {
       3) router_install docker || warn 'Docker 依赖未就绪。' ;;
       4) router_start || warn '请检查 Docker 服务。' ;;
       5) storage_report || warn '存储信息不完整。' ;;
+      6) router_network || warn '网络检查未完成。' ;;
       0|'') return 0 ;;
       *) warn '无效选项。' ;;
     esac
@@ -278,9 +401,15 @@ setup() {
   elif [ -r /etc/os-release ]; then
     os_name=$(. /etc/os-release; echo "${PRETTY_NAME:-Linux}")
   fi
+  case ${1:-} in
+    --network-check|--cleanup-guide)
+      is_router || stop '此选项仅适用于 OpenWrt。'
+      if [ "$1" = --cleanup-guide ]; then router_network cleanup; else router_network; fi
+      return ;;
+  esac
   mode=${1:-}
   while [ -z "$mode" ]; do
-    printf '\n━━━━ HLS-Prism v2.5.3 ━━━━\n  %s · %s\n' "$os_name" "$arch"
+    printf '\n━━━━ HLS-Prism v2.5.4 ━━━━\n  %s · %s\n' "$os_name" "$arch"
     for path in "$native" "$docker_dir"; do
       if [ -d "$path" ]; then printf '  已有目录 %s\n' "$path"; fi
     done
@@ -361,6 +490,8 @@ deploy() {
   done
   if [ "$mode" = docker ]; then
     if printf '%s\n' "$names" | grep -Eq '^hls-prism(-docker)?$'; then stop "已存在同名容器"; fi
+    check_new_bridge
+    export COMPOSE_FILE=docker-compose.yml:docker-compose.bridge.yml
   elif [ ! -d /run/systemd/system ] && ! is_router && ! command -v procd >/dev/null; then
     stop "需要 systemd 或 OpenWrt procd"
   fi
@@ -391,6 +522,7 @@ deploy() {
     sh scripts/install.sh
     return
   fi
+  [ -f docker-compose.bridge.yml ] || stop "缺少固定网桥配置，请使用 v2.5.4 或更新版本的项目。"
   compose pull
   (
     umask 077
@@ -398,7 +530,7 @@ deploy() {
     sed -e "s/^RELAY_HOST=.*/RELAY_HOST=$RELAY_HOST/" \
         -e "s/^RELAY_PORT=.*/RELAY_PORT=$RELAY_PORT/" \
         -e "s/^CACHE_MB=.*/CACHE_MB=$CACHE_MB/" .env.example > .env
-    printf '\nPRISM_CONTAINER=hls-prism-docker\nCOMPOSE_PROJECT_NAME=hls-prism-docker\n' >> .env
+    printf '\nPRISM_CONTAINER=hls-prism-docker\nCOMPOSE_PROJECT_NAME=hls-prism-docker\nCOMPOSE_FILE=docker-compose.yml:docker-compose.bridge.yml\n' >> .env
     cat config/channels.example.conf > config/channels.conf
   )
   compose up -d --no-build
@@ -410,6 +542,10 @@ deploy() {
   done
   PRISM_BACKEND=docker bash scripts/menu.sh --install-command
   echo "安装完成，输入 hls-docker-menu 管理。"
+  if is_router; then router_network || warn "稍后可在 6 → 6 复查。"; fi
 }
 
-setup "$@" </dev/tty
+case ${1:-} in
+  --network-check|--cleanup-guide) setup "$@" ;;
+  *) setup "$@" </dev/tty ;;
+esac

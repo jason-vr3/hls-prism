@@ -18,6 +18,43 @@ check_release() {
   grep -q 'OpenWrt 请选 6' "$work/log"
   test "$(grep -c '已取消安装' "$work/log")" = 2
   grep -q 'Docker 数据目录' "$work/log"
+  # Real UCI parser, isolated configuration and simulated Docker inventory.
+  docker run --rm --network none --read-only --cap-drop ALL \
+    -v "$work/wizard:/wizard:ro" -v "$work/docker:/usr/bin/docker:ro" \
+    -v "$work/firewall:/etc/config/firewall:ro" -v "$work/network:/etc/config/network:ro" \
+    "prism-openwrt:$version" /bin/ash /wizard --network-check | tee "$work/bridge-log"
+  grep -Fq '当前网桥 br-3bba7b1e2bff' "$work/bridge-log"
+  grep -Fq '涵盖设备所在区域：docker' "$work/bridge-log"
+  grep -Fq '已配置 docker → wan' "$work/bridge-log"
+  grep -Fq '疑似失效：br-6567ac95c334' "$work/bridge-log"
+  test "$(grep -c '疑似失效：' "$work/bridge-log")" = 1
+  grep -Fq '通信规则' "$work/bridge-log"
 }
+cat > "$work/docker" <<'EOF'
+#!/bin/sh
+case "$*" in
+  'network ls -q --no-trunc') echo 3bba7b1e2bff1234; echo 2222222222221234 ;;
+  'network inspect '*3bba7b1e2bff1234) echo 'bridge old_default' ;;
+  'network inspect '*2222222222221234) echo 'bridge custom br-hls-prism' ;;
+  'inspect '*hls-prism-docker) echo '3bba7b1e2bff1234 172.22.0.2' ;;
+  'port hls-prism-docker 8080/tcp') echo 0.0.0.0:65444 ;;
+  *) exit 1 ;;
+esac
+EOF
+cat > "$work/firewall" <<'EOF'
+config zone 'docker'
+  option name 'docker'
+  list device 'br-3bba7b1e2bff'
+  list device 'br-6567ac95c334'
+  list device 'br-hls-prism'
+  list device 'br-aaaaaaaaaaaa'
+  list device 'br-lan'
+config forwarding
+  option src 'docker'
+  option dest 'wan'
+EOF
+printf "config device\n  option name 'br-aaaaaaaaaaaa'\n" > "$work/network"
+chmod 755 "$work/docker"
+chmod 644 "$work/firewall" "$work/network"
 check_release 24.10.2 opkg 5f3725bbeeb4fdfc1a0453de3b15b3f25ed15b5a56878429ea860fad1bf7e6b2
 check_release 25.12.6 apk 55e52bb34de582a1ebe56bd50f94ff54ac7c77f5bca9cae807656d1930456da4

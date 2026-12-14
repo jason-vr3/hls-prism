@@ -47,7 +47,7 @@ check_project_files() (
       path=${BASH_REMATCH[2]}
     fi
     case $path in
-      go.mod|scripts/menu.sh|scripts/install.sh|scripts/migrate-docker.sh|docker-compose.yml|menu.sh|hls-prism|prism.env|prism.env.bak|.env|.env.bak|previous-commit|.prism-complete|config/channels.conf|config/channels.conf.bak|config/channels.example.conf|config/channels.example.m3u|config/tokens/.gitkeep) continue ;;
+      go.mod|scripts/menu.sh|scripts/install.sh|scripts/migrate-docker.sh|docker-compose.yml|docker-compose.bridge.yml|menu.sh|hls-prism|prism.env|prism.env.bak|.env|.env.bak|previous-commit|.prism-complete|config/channels.conf|config/channels.conf.bak|config/channels.example.conf|config/channels.example.m3u|config/tokens/.gitkeep) continue ;;
     esac
     [[ $path =~ ^config/(tokens/[^/]+\.(txt|profiles)|channels(-[^/]+)?\.m3u)$ ]] && continue
     printf '发现未识别文件，请移出后重试：%s/%s\n' "$1" "$original"
@@ -137,6 +137,25 @@ if [[ ${1:-} == --clean-images ]]; then
   report_docker
   exit "$result"
 fi
+
+router_tools() {
+  [[ $BACKEND == docker && ( -r /etc/openwrt_release || -r /etc/openwrt_version ) &&
+     -f $DOCKER_DIR/scripts/setup.sh ]] && grep -q -- '--cleanup-guide' "$DOCKER_DIR/scripts/setup.sh"
+}
+
+offer_cleanup_guide() {
+  local reply
+  if router_tools; then
+    echo "本项目未自动写入防火墙配置，不会删除任何规则。"
+    if [[ -t 0 ]]; then
+      read -rp "查看手动清理清单（只读）？[y/N] " reply || return 0
+      case "$reply" in
+        y|Y) sh "$DOCKER_DIR/scripts/setup.sh" --cleanup-guide || echo "未能完整读取网络信息" ;;
+      esac
+    fi
+  fi
+  return 0
+}
 
 plan_purge() {
   local dir other mounts source
@@ -254,6 +273,7 @@ purge_leftovers() (
   if [[ $BACKEND == baremetal && -e $base/.env ]]; then echo "检测到 Docker 配置，请指定正确部署方式"; exit 1; fi
   [[ ! -e $base/.prism-maintenance ]] || { echo "存在维护任务，请先核实"; exit 1; }
   plan_purge
+  offer_cleanup_guide
   read -rp "输入 DELETE ALL 永久清除上述目录: " answer
   [[ $answer == 'DELETE ALL' ]] || exit 0
   if [[ $BACKEND == docker ]]; then
@@ -1053,13 +1073,19 @@ submenu_service() {
     echo "  2) 重启服务"
     echo "  3) 改对外端口（带占用检查）"
     echo "  4) 改内存微缓存上限"
+    local last=4
+    if router_tools; then
+      echo "  5) OpenWrt 网桥检测与防火墙指引"
+      last=5
+    fi
     zero_option 返回主菜单
-    ask o "请选择 [0-4]: " || return
+    ask o "请选择 [0-$last]: " || return
     case "$o" in
       1) reload_menu ;;
       2) restart_service_menu ;;
       3) change_port_menu ;;
       4) change_cache_menu ;;
+      5) if router_tools; then sh "$DOCKER_DIR/scripts/setup.sh" --network-check; pause; else warn "无效选项"; fi ;;
       0) return ;;
       *) warn "无效选项"; sleep 1 ;;
     esac
@@ -1238,6 +1264,7 @@ maintain_prism() (
   fi
   if [[ $action == purge ]]; then
     plan_purge
+    offer_cleanup_guide
     warn "同时移除服务和快捷命令。目录外备份不会删除，交互卸载后可逐个确认清理闲置的官方镜像。"
     ask answer "输入 DELETE ALL 永久清除上述数据: " || exit 130
     [[ $answer == 'DELETE ALL' ]] || exit 2
@@ -1466,7 +1493,7 @@ status_panel() {
   fi
 
   clear 2>/dev/null || true
-  echo -e "${C_BOLD}━━━━ HLS-Prism v2.5.3 · ${menu_command} ━━━━${C_RESET}"
+  echo -e "${C_BOLD}━━━━ HLS-Prism v2.5.4 · ${menu_command} ━━━━${C_RESET}"
   echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
   echo " 安装方式：$mode"
   echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"

@@ -40,7 +40,7 @@ chmod +x "$work/bin/"*
     ln -s "$(command -v "$tool")" "$work/isolated/$tool"
   done
   export PATH="$work/isolated:$work/bin"
-  mv "$work/bin/docker" "$work/client"
+  /bin/mv "$work/bin/docker" "$work/client"
   cat > "$work/bin/apt-get" <<'EOF'
 #!/bin/sh
 echo "$*" >> "$FIXTURE/apt"

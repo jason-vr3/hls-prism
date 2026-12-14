@@ -15,7 +15,9 @@
 curl -fsSL https://github.com/jason-vr3/hls-prism/releases/latest/download/install.sh | sh
 ```
 
-Ubuntu / Debian 测试机未安装 Docker 时，可选 **5** 运行 [Docker 官方安装脚本](https://get.docker.com/)，返回后选 **2** 部署项目。生产环境建议按[官方文档](https://docs.docker.com/engine/install/)安装。OpenWrt 请先准备并启动 Docker，确认 `docker compose version` 可用。
+Ubuntu / Debian 测试机未安装 Docker 时，可选 **5** 运行 [Docker 官方安装脚本](https://get.docker.com/)，返回后选 **2** 部署项目。生产环境建议按[官方文档](https://docs.docker.com/engine/install/)安装。
+
+**OpenWrt** 选 **6 → 1** 只读检测。按需选 **2** 补基础依赖、**3** 装 Docker 和 Compose、**4** 启动服务、**5** 查看存储。按 **0** 返回后选 **2** 部署项目。
 
 安装完成后输入对应的管理命令，按 **2 → 2** 添加单个 M3U8，或按 **2 → 5** 导入远程 [channels.m3u](config/channels.example.m3u)。按 **2 → 9** 导出上游清单。返回首页复制播放器订阅地址。
 
@@ -32,7 +34,7 @@ prism_deps() {
 prism_deps
 ```
 
-OpenWrt 请准备 Bash、支持 HTTPS 的 Git、curl、CA 证书、sha256sum 和 pgrep，并确认 `/root` 可持久保存且空间充足。Docker 部署还需提前启动 Docker 并安装 Compose 插件。
+OpenWrt 一键入口需要 curl 和 CA 证书。请确认 `/root` 可持久保存，Docker 数据盘空间充足。支持 `docker compose` 和兼容的 `docker-compose`。[环境管理说明](docs/usage.md#openwrt-环境管理)
 
 </details>
 

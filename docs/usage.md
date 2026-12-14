@@ -69,3 +69,14 @@ bash /root/hls-prism/scripts/migrate-docker.sh
 ```
 
 核对目录，输入 `MIGRATE`。迁移会短暂停播，将整个目录移至 `/root/hls-prism-docker`，沿用原端口、用户、配置和备份。成功后用 `hls-docker-menu` 管理，安装裸机时选不同端口。若新容器启动失败，脚本会尝试移回并启动原实例。若回退也失败，请保留现场，勿重复安装或卸载。
+
+## OpenWrt 环境管理
+
+在一键安装主菜单选 **6**。选 **1** 检查系统、架构、内存、依赖、Docker 服务、Compose 和存储。选 **5** 查看项目与 Docker 数据目录。两项均不更新软件源或安装软件。
+
+- **2** 补齐 Bash、Git HTTPS、curl、CA 证书、sha256sum、readlink、stty 等缺失依赖。
+- **3** 通过当前固件的 opkg 或 apk 安装缺少的 Docker 组件。确认后才更新索引、模拟并执行安装。软件包可能自行启动服务、创建网络或改变防火墙。若依赖不匹配，请核对固件和软件源，勿强制安装内核模块。
+- **4** 单独启动 dockerd。已运行时跳过，不重启现有容器。
+- **0** 返回主菜单，选 **2** 安装 HLS-Prism。镜像支持 x86_64、ARM64、ARMv7，OpenWrt 默认缓存 32 MB。
+
+检测结果反映本机状态，不验证远程仓库连通性。存储低于 64 MiB 时会提醒，实际需求取决于依赖、镜像和日志。安装器不会迁移 Docker 数据目录。优先使用 `docker compose`，备用 `docker-compose` 需支持项目使用的 Compose 命令及配置格式。

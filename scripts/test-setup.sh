@@ -100,6 +100,46 @@ if printf '2\nexample.org\n8080\n' | sh "$work/setup.sh"; then exit 1; fi
 test ! -d "$work/project-docker"
 mkdir -p "$work/etc"
 touch "$work/etc/openwrt_release"
+# Exercise approval, package failure and service startup with no host package tools.
+(
+  mkdir -p "$work/tools" "$work/etc/init.d" "$work/etc/apk"
+  for tool in sh grep awk cat sed tr uname df; do
+    ln -s "$(command -v "$tool")" "$work/tools/$tool"
+  done
+  cat > "$work/tools/pkg" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$FIXTURE/pkg-log"
+case "$*" in
+  update) exit 0 ;;
+  '--noaction install '*|'add --simulate '*) [ -z "${FAIL_PLAN:-}" ] ;;
+  'install '*|'add '*) exit 0 ;;
+  *) exit 42 ;;
+esac
+EOF
+  chmod +x "$work/tools/pkg"
+  export PATH="$work/tools"
+  trap 'cat "$work/ow.log"' ERR
+  for pm in opkg apk; do
+    /bin/ln -s pkg "$work/tools/$pm"
+    printf '6\n1\n\n2\nn\n\n3\nn\n\n0\n0\n' | sh "$work/setup.sh" > "$work/ow.log"
+    grep -q "· $pm" "$work/ow.log"
+    test ! -e "$work/pkg-log"
+    printf '6\n3\ny\n\n0\n0\n' | FAIL_PLAN=1 sh "$work/setup.sh" > "$work/ow.log"
+    test "$(grep -c . "$work/pkg-log")" = 2
+    printf '6\n2\ny\n\n3\ny\n\n0\n0\n' | sh "$work/setup.sh" > "$work/ow.log"
+    grep -Eq '^(install|add) bash curl .*git-http ca-bundle$' "$work/pkg-log"
+    grep -Eq '^(install|add) docker dockerd docker-compose$' "$work/pkg-log"
+    /bin/rm "$work/tools/$pm" "$work/pkg-log"
+  done
+  printf '#!/bin/sh\necho "$*" >> "$FIXTURE/starts"\n' > "$work/etc/init.d/dockerd"
+  printf '#!/bin/sh\ntest -f "$FIXTURE/starts"\n' > "$work/tools/docker"
+  /bin/chmod +x "$work/tools/docker" "$work/etc/init.d/dockerd"
+  printf '6\n4\nn\n\n0\n0\n' | sh "$work/setup.sh" > "$work/ow.log"
+  test ! -e "$work/starts"
+  printf '6\n4\ny\n\n4\n\n0\n0\n' | sh "$work/setup.sh" > "$work/ow.log"
+  test "$(cat "$work/starts")" = start
+  grep -q '无需重启' "$work/ow.log"
+)
 mkdir -p "$work/etc/ssl"
 echo fixture > "$work/etc/ssl/cert.pem"
 ln -s "$work/bin/git" "$work/bin/git-remote-https"

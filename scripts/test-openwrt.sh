@@ -14,7 +14,7 @@ check_release() {
   printf '6\n1\n\n2\nn\n\n3\nn\n\n5\n\n0\n5\n\n0\n' |
     docker run --rm -i --network none --read-only --cap-drop ALL -v "$work/wizard:/wizard:ro" \
       "prism-openwrt:$version" /bin/ash /wizard | tee "$work/log"
-  grep -q "· $manager" "$work/log"
+  grep -Eq "·[[:space:]]+$manager$" "$work/log"
   grep -q 'OpenWrt 请选 6' "$work/log"
   test "$(grep -c '已取消安装' "$work/log")" = 2
   grep -q 'Docker 数据目录' "$work/log"

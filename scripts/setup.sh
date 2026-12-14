@@ -1,10 +1,63 @@
 #!/bin/sh
-# Fresh installs only. Read the wizard from the terminal, never the download pipe.
+# Read the wizard from the terminal, never the download pipe.
 set -eu
 
 stop() { printf '%s\n' "$*" >&2; exit 1; }
 unused() {
   if [ -e "$1" ] || [ -L "$1" ]; then stop "已存在 $1，停止安装。"; fi
+}
+
+available() {
+  LC_ALL=C apt-cache policy "$1" | awk '/Candidate:/ && $2 != "(none)" {ok=1} END {exit !ok}'
+}
+
+prepare_docker() {
+  engine=0
+  if ! command -v docker >/dev/null; then
+    echo "未找到 Docker 命令。"
+    engine=1
+  elif ! docker compose version >/dev/null 2>&1; then
+    echo "缺少 docker compose 插件。"
+  else
+    return
+  fi
+  if [ -f /etc/openwrt_release ]; then
+    stop "请通过 OpenWrt 软件包管理器安装 Docker 和 Compose 插件，启动 dockerd 后重试。也可选 1 安装裸机。"
+  fi
+  for tool in apt-get apt-cache dpkg-query; do
+    command -v "$tool" >/dev/null || stop "请安装 Docker 和 Compose 插件后重试，或选 1 安装裸机。"
+  done
+  if [ "$engine" = 1 ]; then
+    printf '使用现有 apt 源安装并启动 Docker 和 Compose？Docker 会创建网络，可能调整防火墙规则。[y/N] '
+  else
+    printf '使用现有 apt 源补装 Compose 插件？[y/N] '
+  fi
+  IFS= read -r consent
+  case "$consent" in y|Y) ;; *) stop "已取消，未安装 Docker 依赖。" ;; esac
+  apt-get update || stop "apt 更新失败，请检查软件源和网络。"
+  set --
+  if [ "$engine" = 1 ]; then
+    available docker.io || stop "当前软件源没有 docker.io，请先安装 Docker 和 Compose 插件。"
+    set -- docker.io
+  fi
+  if [ "$engine" = 0 ] && dpkg-query -W -f='${Status}' docker-ce-cli 2>/dev/null | grep -q 'install ok installed'; then
+    available docker-compose-plugin || stop "请从 Docker 原软件源补装 docker-compose-plugin。"
+    set -- docker-compose-plugin
+  elif [ "$engine" = 0 ] && ! dpkg-query -W -f='${Status}' docker.io 2>/dev/null | grep -q 'install ok installed'; then
+    stop "无法确认 Docker 安装来源，请按原安装方式补装 Compose 插件。"
+  elif available docker-compose-v2; then
+    set -- "$@" docker-compose-v2
+  elif LC_ALL=C apt-cache policy docker-compose | grep -Eq 'Candidate: +([0-9]+:)?[2-9][0-9]*\.'; then
+    set -- "$@" docker-compose
+  else
+    stop "当前软件源没有可用的 Compose v2，请安装 Docker 和 Compose 插件后重试。"
+  fi
+  apt-get install -y --no-remove "$@" || stop "安装 Docker 依赖失败，请检查 apt 提示。"
+  if [ "$engine" = 1 ] && [ -d /run/systemd/system ]; then
+    systemctl start docker || stop "启动 Docker 失败，请检查 systemctl status docker。"
+  fi
+  command -v docker >/dev/null || stop "安装后仍找不到 docker，请检查 PATH。"
+  docker compose version >/dev/null 2>&1 || stop "安装后 docker compose 仍不可用，请检查插件版本。"
 }
 
 setup() {
@@ -75,8 +128,13 @@ setup() {
     command -v "$tool" >/dev/null || stop "请先安装 $tool"
   done
   if [ "$mode" = docker ]; then
-    docker compose version
-    names=$(docker ps -a --format '{{.Names}}')
+    prepare_docker
+    if ! names=$(docker ps -a --format '{{.Names}}'); then
+      if [ -f /etc/openwrt_release ]; then
+        stop "无法连接 Docker，请检查 /etc/init.d/dockerd status 和 docker info。"
+      fi
+      stop "无法连接 Docker，请检查 docker info。使用 systemd 时可运行 systemctl start docker 后重试。"
+    fi
     if printf '%s\n' "$names" | grep -Eq '^hls-prism(-docker)?$'; then stop "已存在同名容器"; fi
   elif [ ! -d /run/systemd/system ] && [ ! -f /etc/openwrt_release ] && ! command -v procd >/dev/null; then
     stop "需要 systemd 或 OpenWrt procd"

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -63,14 +62,16 @@ type Server struct {
 	extMu  sync.RWMutex
 	extMap map[string]extEntry
 
-	live     playback
-	recent   list.List
-	prefetch chan struct{}
-	retries  atomic.Int64
-	stales   atomic.Int64
-	failures atomic.Int64
-	limited  atomic.Int64
-	warmed   atomic.Int64
+	live       playback
+	recent     list.List
+	prefetch   chan struct{}
+	retries    atomic.Int64
+	stales     atomic.Int64
+	failures   atomic.Int64
+	limited    atomic.Int64
+	foreground atomic.Int64
+	streamed   atomic.Int64
+	warmed     atomic.Int64
 }
 
 func New(opts Options, store *config.Store, mc *cache.MicroCache, tr *stats.Tracker) *Server {
@@ -131,7 +132,7 @@ func (s *Server) AdminHandler() http.Handler {
 			Endpoints: s.store.EndpointCount(),
 			Tokens:    s.store.TokenCount(),
 			Quality:   s.quality(),
-			Playback:  map[string]int64{"retries": s.retries.Load(), "stale": s.stales.Load(), "errors": s.failures.Load(), "limited": s.limited.Load(), "prefetched": s.warmed.Load()},
+			Playback:  map[string]int64{"retries": s.retries.Load(), "stale": s.stales.Load(), "errors": s.failures.Load(), "limited": s.limited.Load(), "prefetched": s.warmed.Load(), "streamed": s.streamed.Load()},
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(payload)
@@ -480,7 +481,44 @@ func (s *Server) serveResource(w http.ResponseWriter, r *http.Request, tok, user
 		active.seen = time.Now()
 	}
 	s.live.Unlock()
-	item, hit, err := s.fetch(raw, root || active != nil)
+	var send cache.Consumer
+	var delivered int64
+	started := false
+	if !root && active == nil && !isPlaylistPath(raw) && canStream(r) {
+		send = func(data []byte, total int64) error {
+			if !started {
+				started = true
+				s.streamed.Add(1)
+				w.Header().Set("Cache-Control", "private, no-store")
+				w.Header().Set("Content-Type", "video/mp2t")
+				w.Header().Set("X-Prism-Cache", "STREAM")
+				if total > 0 {
+					w.Header().Set("Content-Length", strconv.FormatInt(total, 10))
+					w.Header().Set("Accept-Ranges", "bytes")
+					if r.Header.Get("Range") == "bytes=0-" {
+						w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", total-1, total))
+						w.WriteHeader(http.StatusPartialContent)
+					}
+				}
+			}
+			n, err := w.Write(data)
+			delivered += int64(n)
+			if err == nil && delivered == int64(n) {
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+			}
+			return err
+		}
+	}
+	item, hit, err := s.fetchFor(r.Context(), raw, root || active != nil, send)
+	if started {
+		s.stats.RecordDelivery(user, ep.OutID, ip, delivered)
+		if err != nil {
+			panic(http.ErrAbortHandler)
+		}
+		return
+	}
 	if err != nil {
 		s.logf("upstream [%s]: %v", ep.OutID, err)
 		http.Error(w, "upstream unavailable", http.StatusBadGateway)
@@ -595,12 +633,20 @@ func (s *Server) warm(raw string, manifest bool) {
 }
 
 func (s *Server) fetch(raw string, manifest bool) (*cache.Item, bool, error) {
+	return s.fetchFor(context.Background(), raw, manifest, nil)
+}
+
+func (s *Server) fetchFor(viewer context.Context, raw string, manifest bool, send cache.Consumer) (*cache.Item, bool, error) {
 	manifest = manifest || isPlaylistPath(raw)
 	key := raw
 	if manifest {
 		key = "playlist:" + raw
 	}
-	return s.cache.Do(key, func() (*cache.Item, error) {
+	return s.cache.Load(viewer, key, func(progress *cache.Progress) (*cache.Item, error) {
+		if send != nil {
+			s.foreground.Add(1)
+			defer s.foreground.Add(-1)
+		}
 		timeout := 12 * time.Second
 		if manifest {
 			timeout = 5 * time.Second
@@ -626,11 +672,11 @@ func (s *Server) fetch(raw string, manifest bool) (*cache.Item, bool, error) {
 				attemptCtx, finish = context.WithTimeout(ctx, first)
 				defer finish()
 			}
-			it, transient, err = s.download(attemptCtx, raw, manifest)
+			it, transient, err = s.download(attemptCtx, raw, manifest, progress)
 			if err == nil {
 				return it, nil
 			}
-			if !transient {
+			if !progress.Reset() || !transient {
 				s.cache.Forget(key)
 				break
 			}
@@ -649,10 +695,10 @@ func (s *Server) fetch(raw string, manifest bool) (*cache.Item, bool, error) {
 		}
 		s.failures.Add(1)
 		return nil, err
-	})
+	}, send)
 }
 
-func (s *Server) download(ctx context.Context, raw string, manifest bool) (*cache.Item, bool, error) {
+func (s *Server) download(ctx context.Context, raw string, manifest bool, progress *cache.Progress) (*cache.Item, bool, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, false, errors.New("invalid URL")
@@ -667,7 +713,14 @@ func (s *Server) download(ctx context.Context, raw string, manifest bool) (*cach
 	if code := resp.StatusCode; code != http.StatusOK {
 		return nil, code == 408 || code >= 500, upstreamStatus(code)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBodyBytes+1))
+	if resp.ContentLength > maxBodyBytes {
+		return nil, false, errors.New("object exceeds 16 MiB")
+	}
+	ct := resp.Header.Get("Content-Type")
+	if strings.HasPrefix(strings.ToLower(ct), "text/html") {
+		return nil, true, errors.New("invalid upstream content")
+	}
+	data, err := readObject(resp.Body, resp.ContentLength, manifest, progress)
 	s.stats.AddBytesIn(int64(len(data)))
 	if len(data) > maxBodyBytes {
 		return nil, false, errors.New("object exceeds 16 MiB")
@@ -675,8 +728,7 @@ func (s *Server) download(ctx context.Context, raw string, manifest bool) (*cach
 	if err != nil || len(data) == 0 {
 		return nil, true, errors.New("incomplete response")
 	}
-	ct := resp.Header.Get("Content-Type")
-	if strings.HasPrefix(strings.ToLower(ct), "text/html") || (manifest && !playlist(data)) {
+	if manifest && !playlist(data) {
 		return nil, true, errors.New("invalid upstream content")
 	}
 	ttl := ttlForPath(raw)

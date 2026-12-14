@@ -2,6 +2,7 @@ package cache
 
 import (
 	"container/list"
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,9 +25,10 @@ type entry struct {
 }
 
 type flight struct {
-	done chan struct{}
-	item *Item
-	err  error
+	progress Progress
+	done     chan struct{}
+	item     *Item
+	err      error
 }
 
 // MicroCache is a bounded, thread-safe in-memory LRU+TTL cache with singleflight
@@ -139,22 +141,98 @@ func (c *MicroCache) removeElement(el *list.Element) {
 	c.curBytes -= ent.size
 }
 
-// Do returns the cached item or coalesces concurrent misses for the same key into
-// a single loader invocation (singleflight). Returns (item, cacheHit, err).
+// Progress publishes immutable prefixes of one growing object. No viewer
+// holds the producer lock during network writes or owns a separate buffer.
+type Progress struct {
+	mu      sync.Mutex
+	body    []byte
+	length  int64
+	changed chan struct{}
+	exposed bool
+}
+
+func (p *Progress) Publish(body []byte, length int64) {
+	p.mu.Lock()
+	p.body = body[:len(body):len(body)]
+	p.length = length
+	if p.changed != nil {
+		close(p.changed)
+		p.changed = nil
+	}
+	p.mu.Unlock()
+}
+
+// A retry may replace the prefix only if no reader has seen it.
+func (p *Progress) Reset() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.exposed {
+		return false
+	}
+	p.body = nil
+	return true
+}
+
+type Consumer func([]byte, int64) error
+
+func (f *flight) wait(ctx context.Context, send Consumer) (*Item, error) {
+	offset := 0
+	for {
+		var changed chan struct{}
+		if send != nil {
+			p := &f.progress
+			p.mu.Lock()
+			if len(p.body) > offset {
+				data, total := p.body[offset:], p.length
+				p.exposed = true
+				p.mu.Unlock()
+				if err := send(data, total); err != nil {
+					return nil, err
+				}
+				offset += len(data)
+				continue
+			}
+			if p.changed == nil {
+				p.changed = make(chan struct{})
+			}
+			changed = p.changed
+			p.mu.Unlock()
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-changed:
+			continue
+		case <-f.done:
+			// A final publish and completion may have raced the reader.
+			if offset > 0 && f.err == nil && offset < len(f.item.Body) {
+				if err := send(f.item.Body[offset:], int64(len(f.item.Body))); err != nil {
+					return nil, err
+				}
+			}
+			return f.item, f.err
+		}
+	}
+}
+
 func (c *MicroCache) Do(key string, loader func() (*Item, error)) (*Item, bool, error) {
+	return c.Load(context.Background(), key, func(*Progress) (*Item, error) { return loader() }, nil)
+}
+
+// Load shares a single producer between prefetch and all downstream readers.
+// A disconnect stops only that reader. Only complete objects enter the LRU.
+func (c *MicroCache) Load(ctx context.Context, key string, loader func(*Progress) (*Item, error), send Consumer) (*Item, bool, error) {
 	if item, ok := c.Get(key); ok {
 		return item, true, nil
 	}
-
 	c.flightMu.Lock()
 	if fl, ok := c.flights[key]; ok {
 		c.flightMu.Unlock()
-		<-fl.done
-		if fl.err == nil && fl.item != nil {
+		item, err := fl.wait(ctx, send)
+		if err == nil {
 			c.hits.Add(1)
-			return fl.item, true, nil
 		}
-		return fl.item, false, fl.err
+		return item, err == nil, err
 	}
 	if item, ok := c.Get(key); ok {
 		c.flightMu.Unlock()
@@ -163,20 +241,24 @@ func (c *MicroCache) Do(key string, loader func() (*Item, error)) (*Item, bool, 
 	fl := &flight{done: make(chan struct{})}
 	c.flights[key] = fl
 	c.flightMu.Unlock()
-
 	c.misses.Add(1)
-	item, err := loader()
-	if err == nil && item != nil && time.Now().Before(item.ExpiresAt) {
-		c.Set(key, item)
+	run := func() {
+		item, err := loader(&fl.progress)
+		if err == nil && item != nil && time.Now().Before(item.ExpiresAt) {
+			c.Set(key, item)
+		}
+		fl.item, fl.err = item, err
+		c.flightMu.Lock()
+		delete(c.flights, key)
+		close(fl.done)
+		c.flightMu.Unlock()
 	}
-	fl.item = item
-	fl.err = err
-
-	c.flightMu.Lock()
-	delete(c.flights, key)
-	close(fl.done)
-	c.flightMu.Unlock()
-
+	if send == nil {
+		run()
+	} else {
+		go run()
+	}
+	item, err := fl.wait(ctx, send)
 	return item, false, err
 }
 

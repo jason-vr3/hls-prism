@@ -239,7 +239,13 @@ func (s *Server) track(raw, id string, item *cache.Item, body string, base *url.
 	// Avoid repeatedly downloading evicted or unavailable segments on small routers.
 	t.queue = nil
 	scheduled := make(map[string]time.Time)
-	for i := n - 1; i < len(w.parts); i++ {
+	// Long segments in a three-entry live window have no hidden tail.
+	// Players may start at any of the three positions. Never trim this window.
+	first := n - 1
+	if len(w.parts) <= 3 && w.target >= 6*time.Second {
+		first = 0
+	}
+	for i := first; i < len(w.parts); i++ {
 		p := w.parts[i]
 		for _, key := range []string{p.key, p.init, p.raw} {
 			if key == "" {
@@ -282,6 +288,16 @@ func (s *Server) fill(raw string, t *liveStream) {
 			l.Unlock()
 			<-s.prefetch
 			return
+		}
+		if s.foreground.Load() > 0 {
+			l.Unlock()
+			<-s.prefetch
+			select {
+			case <-l.stop:
+				return
+			case <-time.After(75 * time.Millisecond):
+				continue
+			}
 		}
 		key := t.queue[0]
 		t.queue = t.queue[1:]

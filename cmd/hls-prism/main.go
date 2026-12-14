@@ -25,7 +25,7 @@ import (
 	"github.com/jason-vr3/hls-prism/internal/stats"
 )
 
-var version = "v2.6.0"
+var version = "v2.6.1"
 
 func envOr(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -467,8 +467,8 @@ func cmdStats(args []string) {
 
 	fmt.Printf("运行时长: %s | 源频道: %d | 输出流: %d | Token 用户: %d\n",
 		formatDuration(data.Stats.UptimeSeconds), data.Channels, data.Endpoints, data.Tokens)
-	fmt.Printf("回源重试 %d | 过期兜底 %d | 回源失败 %d | 并发限制 %d | 预取成功 %d\n",
-		data.Playback["retries"], data.Playback["stale"], data.Playback["errors"], data.Playback["limited"], data.Playback["prefetched"])
+	fmt.Printf("回源重试 %d | 过期兜底 %d | 回源失败 %d | 并发限制 %d | 预取成功 %d | 流式响应 %d\n",
+		data.Playback["retries"], data.Playback["stale"], data.Playback["errors"], data.Playback["limited"], data.Playback["prefetched"], data.Playback["streamed"])
 	q := data.Quality
 	fmt.Printf("播放模式 %s | 目标 %.0f 秒 | 活跃流 %d | 恢复 %d 次\n", q.Mode, q.Target, len(q.Streams), q.Recovered)
 	for _, v := range q.Streams {

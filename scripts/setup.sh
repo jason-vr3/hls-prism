@@ -189,6 +189,9 @@ check_new_bridge() {
   if printf '%s\n' "$bridges" | awk '$2=="hls-prism-docker_default" || $3=="br-hls-prism" {found=1} END{exit !found}'; then
     stop "项目网络或固定网桥已被占用。请先核对原实例及残留网络。"
   fi
+  if is_router && uci -q show network 2>/dev/null | grep -Fq "'br-hls-prism'"; then
+    stop 'OpenWrt 系统网络已引用 br-hls-prism，请先核对设备归属。'
+  fi
   if is_router && uci -q show firewall 2>/dev/null | grep -Eq "\\.device=.*'br-hls-prism'"; then
     warn '防火墙已有 br-hls-prism 记录。重用名称可能立即继承访问权限，请先核对涵盖设备和通信规则。'
     printf '确认沿用该设备名称？[y/N] '
@@ -197,16 +200,18 @@ check_new_bridge() {
   fi
 }
 
-# Only emit zone/device associations and an explicit docker-to-wan forwarding.
+# Summarize configuration only. Matching names do not establish rule ownership.
 firewall_summary() {
   uci -q show firewall | awk '
     { split($1,k,"[.]"); s=k[2]; f=k[3]; sub(/=.*/,"",f); sub(/=.*/,"",s)
-      sub(/^[^=]*=/,""); gsub(/\047/,"")
+      sub(/^[^=]*=/,""); gsub(/\047/,""); gsub(/[[:cntrl:]]/,"")
       if (f=="") type[s]=$0
       if (f=="name") name[s]=$0
       if (f=="device") dev[s]=$0
       if (f=="src") src[s]=$0
       if (f=="dest") dst[s]=$0
+      if (f=="dest_port") port[s]=$0
+      if (f=="target") target[s]=$0
       if (f=="enabled") enabled[s]=$0 }
     END { for (s in type) {
       if (type[s]=="zone") {
@@ -214,6 +219,10 @@ firewall_summary() {
         n=split(dev[s],a," "); for(i=1;i<=n;i++) print "device",name[s],a[i]
       }
       if(type[s]=="forwarding" && src[s]=="docker" && dst[s]=="wan" && enabled[s] !~ /^(0|false|off|no)$/) print "forward"
+      if(type[s]=="rule" && tolower(name[s]) ~ /hls[-_ ]*prism/) {
+        state=(enabled[s] ~ /^(0|false|off|no)$/ ? "停用" : "启用")
+        print "rule",name[s],state,src[s],"→",(dst[s] ? dst[s] : "本设备"),"目标端口",(port[s] ? port[s] : "未指定"),target[s]
+      }
     }}'
 }
 
@@ -239,7 +248,8 @@ luci_help() {
   echo 'LuCI：网络 → 防火墙 → docker 区域 → 编辑 → 高级设置 → 涵盖设备'
   echo '仅在确认区域权限合适后勾选实际网桥，保存并应用。不要勾选所有网桥。'
   echo '容器访问上游：检查 docker → wan 转发及 DNS。下游 502 无需新增 WAN 入站规则。'
-  echo '播放器访问：网络 → 防火墙 → 通信规则（Traffic Rules）→ 添加'
+  echo '播放器访问：网络 → 防火墙 → 通信规则（Traffic Rules）→ 检查已有规则或添加'
+  echo '登录 LuCI 后也可在同一管理地址打开 /cgi-bin/luci/admin/network/firewall/rules'
   echo '仅在访问被拦截时添加。名称 HLS-Prism，协议 TCP，源区域选受信 LAN 或 VPN，限制源 IP。'
   echo '转发到容器时，目标区域 docker，目标 IP 填当前容器 IP，DNAT 后目标端口 8080，动作接受。'
   echo '若流量实际终止在路由器，目标选本设备，端口填宿主机发布端口。按实际路径二选一。'
@@ -255,6 +265,7 @@ router_network() (
   else
     if printf '%s\n' "$fw" | grep -qx forward; then ok 'UCI 已配置 docker → wan 转发'
     else warn '未见显式 docker → wan 转发，其他规则仍可能放行。'; fi
+    printf '%s\n' "$fw" | awk '/^rule / {sub(/^rule /,""); print "  可能相关的通信规则（仅按名称）：" $0}'
   fi
   if [ "$live" = yes ]; then
     found=no

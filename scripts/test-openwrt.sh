@@ -19,19 +19,26 @@ check_release() {
   test "$(grep -c '已取消安装' "$work/log")" = 2
   grep -q 'Docker 数据目录' "$work/log"
   # Real UCI parser, isolated configuration and simulated Docker inventory.
-  docker run --rm --network none --read-only --cap-drop ALL \
-    -v "$work/wizard:/wizard:ro" -v "$work/docker:/usr/bin/docker:ro" \
-    -v "$work/firewall:/etc/config/firewall:ro" -v "$work/network:/etc/config/network:ro" \
-    "prism-openwrt:$version" /bin/ash /wizard --network-check | tee "$work/bridge-log"
+  local -a env_args=(--rm --network none --read-only --cap-drop ALL
+    -v "$work/wizard:/wizard:ro" -v "$work/docker:/usr/bin/docker:ro"
+    -v "$work/firewall:/etc/config/firewall:ro" -v "$work/network:/etc/config/network:ro")
+  docker run "${env_args[@]}" "prism-openwrt:$version" /bin/ash /wizard --network-check | tee "$work/bridge-log"
   grep -Fq '当前网桥 br-3bba7b1e2bff' "$work/bridge-log"
   grep -Fq '涵盖设备所在区域：docker' "$work/bridge-log"
   grep -Fq '已配置 docker → wan' "$work/bridge-log"
+  grep -Fq 'Allow-HLS-prism-65444 启用 wan → docker 目标端口 65444 ACCEPT' "$work/bridge-log"
+  if grep -Fq 'Unrelated' "$work/bridge-log"; then exit 1; fi
   grep -Fq '疑似失效：br-6567ac95c334' "$work/bridge-log"
   test "$(grep -c '疑似失效：' "$work/bridge-log")" = 1
   grep -Fq '通信规则' "$work/bridge-log"
+  docker run "${env_args[@]}" -e OFFLINE=1 "prism-openwrt:$version" /bin/ash /wizard --cleanup-guide > "$work/cleanup-log"
+  grep -Fq '不判定失效' "$work/cleanup-log"
+  grep -Fq '卸载不修改防火墙' "$work/cleanup-log"
+  if grep -Fq '疑似失效：' "$work/cleanup-log"; then exit 1; fi
 }
 cat > "$work/docker" <<'EOF'
 #!/bin/sh
+[ -z "${OFFLINE:-}" ] || exit 1
 case "$*" in
   'network ls -q --no-trunc') echo 3bba7b1e2bff1234; echo 2222222222221234 ;;
   'network inspect '*3bba7b1e2bff1234) echo 'bridge old_default' ;;
@@ -52,6 +59,14 @@ config zone 'docker'
 config forwarding
   option src 'docker'
   option dest 'wan'
+config rule
+  option name 'Allow-HLS-prism-65444'
+  option src 'wan'
+  option dest 'docker'
+  option dest_port '65444'
+  option target 'ACCEPT'
+config rule
+  option name 'Unrelated'
 EOF
 printf "config device\n  option name 'br-aaaaaaaaaaaa'\n" > "$work/network"
 chmod 755 "$work/docker"

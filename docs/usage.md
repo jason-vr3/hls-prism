@@ -80,3 +80,32 @@ bash /root/hls-prism/scripts/migrate-docker.sh
 - **0** 返回主菜单，选 **2** 安装 HLS-Prism。镜像支持 x86_64、ARM64、ARMv7，OpenWrt 默认缓存 32 MB。
 
 检测结果反映本机状态，不验证远程仓库连通性。存储低于 64 MiB 时会提醒，实际需求取决于依赖、镜像和日志。安装器不会迁移 Docker 数据目录。优先使用 `docker compose`，备用 `docker-compose` 需支持项目使用的 Compose 命令及配置格式。
+
+## OpenWrt 网桥与防火墙
+
+一键安装菜单选 **6 → 6**，或在 `hls-docker-menu` 选 **4 → 5**。检查只读，列出项目网桥、容器 IP、发布端口、UCI 涵盖设备和显式的 docker → wan 转发。逻辑接口、通配符或其他规则也可能生效，检查结果不能代替实际连通性测试。
+
+v2.5.4 起，安装器为新 Docker 实例选用 `docker-compose.bridge.yml`，网桥固定为 `br-hls-prism`。已占用时停止，不接管。升级保留已有网络，旧实例请按检测显示的 `br-…` 操作。重装前先核对同名设备已有的权限。网桥名称固定后，容器 IP 仍可能变化。
+
+### 上游正常、下游返回 502
+
+1. 登录 LuCI，打开 **网络 → 防火墙 → docker 区域 → 编辑 → 高级设置 → 涵盖设备**。部分版本在「常规设置」页列出区域。
+2. 核对区域的输入、转发权限。仅在权限合适时勾选当前实例的实际网桥，保存并应用。不要选择全部网桥。没有 docker 区域时，先核对当前固件的网络分区。
+3. 检查容器的 DNS、出口以及 docker 到 wan 的转发，再用频道管理 **2 → 8** 复测。已有 HTTP 502 时不需要为此开放公网入站。
+
+### 播放器无法连接时检查通信规则
+
+在 LuCI 打开 **网络 → 防火墙 → 通信规则（Traffic Rules）**。登录后也可以在管理地址打开 `/cgi-bin/luci/admin/network/firewall/rules`。检测会列出名称含 HLS-Prism 的候选项，不能据此判断权限或归属。先查看已有规则，确实被拦截时才点「添加」。填写名称 HLS-Prism、协议 TCP、实际受信来源区域（如 LAN 或 VPN）和允许的源 IP。根据实际匹配位置选一行。
+
+| 流量匹配位置 | 目标区域 | 目标地址及端口 |
+| --- | --- | --- |
+| 已完成 Docker 目的地址转换的转发流量 | docker | 当前容器 IP，TCP 8080 |
+| 本机进程接收流量 | 本设备（输入） | 路由器地址，实际发布端口 |
+
+选择「接受」并保存，核对规则启用状态后「保存并应用」。仅允许需要的来源，避免整个 WAN 放行，不开放 19090 管理端口。修改后从播放器所在网络复测。[LuCI 页面](https://github.com/openwrt/luci/blob/master/applications/luci-app-firewall/root/usr/share/luci/menu.d/luci-app-firewall.json) · [Docker 端口转换](https://docs.docker.com/engine/network/firewall-iptables/)
+
+### 卸载与失效记录
+
+彻底卸载时可选查看手动清理清单。安装器没有创建 UCI 防火墙规则，不会自动移除用户配置。Docker 自行管理其容器和网络产生的运行时规则。卸载后若不再使用，回到上述页面核对专用通信规则与涵盖设备，保留共享项。
+
+仅当设备不存在、Docker 网络和系统网络配置均未引用时，才提示疑似失效的 `br-<12位十六进制>` 或 `br-hls-prism`。停用但仍存在的网桥不会被当成残留。提示不代表设备曾属于本项目。

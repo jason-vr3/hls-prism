@@ -19,6 +19,8 @@ Ubuntu / Debian 测试机未安装 Docker 时，可选 **5** 运行 [Docker 官�
 
 **OpenWrt** 选 **6 → 1** 只读检测。按需选 **2** 补基础依赖、**3** 装 Docker 和 Compose、**4** 启动服务、**5** 查看存储。按 **0** 返回后选 **2** 部署项目。
 
+新装 Docker 使用固定网桥 `br-hls-prism`，升级保留原网桥。OpenWrt 选 **6 → 6** 或在 Docker 管理菜单选 **4 → 5**，查看[网桥检测与防火墙指引](docs/usage.md#openwrt-网桥与防火墙)。仅提示，不改防火墙。
+
 安装完成后输入对应的管理命令，按 **2 → 2** 添加单个 M3U8，或按 **2 → 5** 导入远程 [channels.m3u](config/channels.example.m3u)。按 **2 → 9** 导出上游清单。返回首页复制播放器订阅地址。
 
 <details>

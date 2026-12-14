@@ -122,7 +122,7 @@ EOF
   for pm in opkg apk; do
     /bin/ln -s pkg "$work/tools/$pm"
     printf '6\n1\n\n2\nn\n\n3\nn\n\n0\n0\n' | sh "$work/setup.sh" > "$work/ow.log"
-    grep -q "· $pm" "$work/ow.log"
+    grep -Eq "·[[:space:]]+$pm$" "$work/ow.log"
     test ! -e "$work/pkg-log"
     printf '6\n3\ny\n\n0\n0\n' | FAIL_PLAN=1 sh "$work/setup.sh" > "$work/ow.log"
     test "$(grep -c . "$work/pkg-log")" = 2

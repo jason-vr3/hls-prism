@@ -212,6 +212,17 @@ remove_trees() {
   return 0
 }
 
+select_compose() {
+  if docker compose version >/dev/null 2>&1; then
+    compose_cmd=(docker compose)
+  elif docker-compose version >/dev/null 2>&1; then
+    compose_cmd=(docker-compose)
+  else
+    echo "未找到可用的 docker compose 或 docker-compose" >&2
+    return 1
+  fi
+}
+
 # Old menus can leave a checkout after they remove the service and shortcut.
 purge_leftovers() (
   set -eo pipefail
@@ -221,7 +232,7 @@ purge_leftovers() (
     base=$(cd "${PRISM_PROJECT_DIR:-${DOCKER_DIR:-$PWD}}" && pwd -P)
     DOCKER_DIR=$base
     [[ -f $base/docker-compose.yml && ! -e $base/prism.env ]] || { echo "请核实 Docker 目录"; exit 1; }
-    if docker compose version >/dev/null 2>&1; then compose_cmd=(docker compose); else compose_cmd=(docker-compose); fi
+    select_compose || exit 1
     prism_compose() { (cd "$base" && "${compose_cmd[@]}" "$@"); }
     remaining=$(prism_compose ps -a -q hls-prism)
     [[ -z $remaining ]] || { echo "容器尚在，请使用 --uninstall"; exit 1; }
@@ -557,16 +568,11 @@ svc_restart() {
   fi
 }
 
-compose_up() {
-  if docker compose version >/dev/null 2>&1; then
-    (cd "$DOCKER_DIR" && RELAY_PORT="$RELAY_PORT" CACHE_MB="$CACHE_MB" docker compose up -d)
-  elif command -v docker-compose >/dev/null 2>&1; then
-    (cd "$DOCKER_DIR" && RELAY_PORT="$RELAY_PORT" CACHE_MB="$CACHE_MB" docker-compose up -d)
-  else
-    fail "找不到 docker compose"
-    return 1
-  fi
-}
+compose_up() (
+  select_compose || exit 1
+  cd "$DOCKER_DIR" || exit 1
+  RELAY_PORT="$RELAY_PORT" CACHE_MB="$CACHE_MB" "${compose_cmd[@]}" up -d
+)
 
 main_token() {
   [ -r "$TOKEN_DIR/main.txt" ] || return 0
@@ -1188,11 +1194,7 @@ maintain_prism() (
   unit=/etc/systemd/system/hls-prism.service
   init=/etc/init.d/hls-prism
   if [[ $BACKEND == docker ]]; then
-    if docker compose version >/dev/null 2>&1; then
-      compose_cmd=(docker compose)
-    else
-      compose_cmd=(docker-compose)
-    fi
+    select_compose || exit 1
     base=$DOCKER_DIR
     menu=$base/scripts/menu.sh
     cid=$(prism_compose ps -a -q hls-prism)
@@ -1464,7 +1466,7 @@ status_panel() {
   fi
 
   clear 2>/dev/null || true
-  echo -e "${C_BOLD}━━━━ HLS-Prism v2.5.2 · ${menu_command} ━━━━${C_RESET}"
+  echo -e "${C_BOLD}━━━━ HLS-Prism v2.5.3 · ${menu_command} ━━━━${C_RESET}"
   echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
   echo " 安装方式：$mode"
   echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"

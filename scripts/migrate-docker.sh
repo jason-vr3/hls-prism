@@ -5,6 +5,17 @@ umask 077
 old=/root/hls-prism
 new=/root/hls-prism-docker
 fail() { echo "$*" >&2; exit 1; }
+select_compose() {
+  if docker compose version >/dev/null 2>&1; then
+    compose_cmd=(docker compose)
+  elif docker-compose version >/dev/null 2>&1; then
+    compose_cmd=(docker-compose)
+  else
+    echo "未找到可用的 docker compose 或 docker-compose" >&2
+    return 1
+  fi
+}
+select_compose
 unset COMPOSE_PROJECT_NAME PRISM_CONTAINER COMPOSE_FILE PRISM_PROJECT_DIR PRISM_BACKEND
 [[ $EUID == 0 && ! -e $new && ! -L $new && ! -L $old ]] || fail "需要 root，目标目录必须不存在"
 cd "$old"
@@ -17,8 +28,8 @@ if awk -v d="$old" '$5==d || index($5,d "/")==1 {found=1} END{exit !found}' /pro
 for link in /usr/local/bin/hls-docker-menu /usr/bin/hls-docker-menu; do
   [[ ! -e $link && ! -L $link ]] || fail "$link 已存在"
 done
-[[ $(docker compose config --services) == hls-prism ]] || fail "不是单服务项目"
-cid=$(docker compose ps -q hls-prism)
+[[ $("${compose_cmd[@]}" config --services) == hls-prism ]] || fail "不是单服务项目"
+cid=$("${compose_cmd[@]}" ps -q hls-prism)
 [[ -n $cid && $(docker inspect -f '{{.Name}}' "$cid") == /hls-prism &&
    $(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/app/config"}}{{.Source}}{{end}}{{end}}' "$cid") == "$old/config" ]] || fail "运行中的容器或配置挂载不匹配"
 names=$(docker ps -a --format '{{.Names}}')
@@ -46,7 +57,7 @@ rollback() {
   trap - EXIT INT TERM
   echo "迁移未完成，尝试恢复原实例" >&2
   if [[ $(pwd -P) == "$new" ]]; then
-    if (( started )); then docker compose down || fail "请在 $new 检查容器，原配置在 .prism-maintenance/original"; fi
+    if (( started )); then "${compose_cmd[@]}" down || fail "请在 $new 检查容器，原配置在 .prism-maintenance/original"; fi
     for link in /usr/local/bin/hls-docker-menu /usr/bin/hls-docker-menu; do
       if [[ -L $link && $link -ef scripts/menu.sh ]]; then rm "$link"; fi
     done
@@ -55,17 +66,17 @@ rollback() {
   cd "$old"
   mv .prism-maintenance/original .env
   rmdir .prism-maintenance
-  docker compose up -d --no-build
+  "${compose_cmd[@]}" up -d --no-build
   exit 1
 }
 trap rollback EXIT
 trap 'exit 1' INT TERM
-docker compose down
+"${compose_cmd[@]}" down
 mv -T "$old" "$new"
 cd "$new"
 printf '\nPRISM_CONTAINER=hls-prism-docker\nCOMPOSE_PROJECT_NAME=hls-prism-docker\n' >> .env
 started=1
-docker compose up -d --no-build
+"${compose_cmd[@]}" up -d --no-build
 for n in {1..15}; do
   if docker exec hls-prism-docker hls-prism stats --json >/dev/null 2>&1; then break; fi
   sleep 1

@@ -8,11 +8,12 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/system"
 export PATH="$work/bin:$PATH" FIXTURE="$work"
 sed -e "s|/root/hls-prism|$work/project|g" -e "s|/usr/local/bin|$work/bin|g" \
-    -e "s|/usr/bin|$work/sysbin|g" -e "s|/run/systemd/system|$work/system|g" -e "s|/etc/|$work/etc/|g" \
+    -e "s|project_fs=/root|project_fs=$work|g" -e "s|/usr/bin|$work/sysbin|g" -e "s|/run/systemd/system|$work/system|g" -e "s|/etc/|$work/etc/|g" \
     -e 's/$(id -u)/0/g' -e 's| </dev/tty||' scripts/setup.sh > "$work/setup.sh"
 cat > "$work/bin/git" <<'EOF'
 #!/bin/sh
 set -eu
+if [ "$1" = --exec-path ]; then echo "$FIXTURE/bin"; exit 0; fi
 [ "$1" = clone ]
 case "$3" in "$FIXTURE/project"|"$FIXTURE/project-docker") ;; *) exit 1 ;; esac
 mkdir "$3/config" "$3/scripts"
@@ -24,6 +25,7 @@ EOF
 cat > "$work/bin/docker" <<'EOF'
 #!/bin/sh
 case "$*" in
+  'info --format {{.DockerRootDir}}') echo "$FIXTURE" ;;
   'compose version') [ -z "${NO_PLUGIN:-}" ] || [ -e "$FIXTURE/plugin" ] ;;
   'compose pull') exit 0 ;;
   'ps -a --format {{.Names}}') [ -z "${DAEMON_OFF:-}" ] || exit 1; echo "${CONFLICT:-other}" ;;
@@ -37,7 +39,7 @@ chmod +x "$work/bin/"*
 (
   mkdir -p "$work/isolated" "$work/etc"
   echo ID=ubuntu > "$work/etc/os-release"
-  for tool in sh bash sha256sum grep awk cp cat mktemp rm; do
+  for tool in sh bash sha256sum grep awk cp cat mktemp rm uname sed tr; do
     ln -s "$(command -v "$tool")" "$work/isolated/$tool"
   done
   mv "$work/bin/docker" "$work/client"
@@ -98,7 +100,12 @@ if printf '2\nexample.org\n8080\n' | sh "$work/setup.sh"; then exit 1; fi
 test ! -d "$work/project-docker"
 mkdir -p "$work/etc"
 touch "$work/etc/openwrt_release"
-printf '2\n192.168.1.1\n65444\n' | sh "$work/setup.sh"
+mkdir -p "$work/etc/ssl"
+echo fixture > "$work/etc/ssl/cert.pem"
+ln -s "$work/bin/git" "$work/bin/git-remote-https"
+printf '#!/bin/sh\nunset NO_PLUGIN\nexec docker compose "$@"\n' > "$work/bin/docker-compose"
+chmod +x "$work/bin/docker-compose"
+printf '2\n192.168.1.1\n65444\n' | NO_PLUGIN=1 sh "$work/setup.sh"
 grep -Fxq 'RELAY_HOST=192.168.1.1' "$work/project-docker/.env"
 grep -Fxq 'RELAY_PORT=65444' "$work/project-docker/.env"
 grep -Fxq 'CACHE_MB=32' "$work/project-docker/.env"

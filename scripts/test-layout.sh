@@ -21,6 +21,7 @@ sed -e "s|/root/hls-prism|$project|g" -e "s|/opt/hls-prism|$work/legacy|g" -e "s
 cat > "$work/bin/curl" <<'EOF'
 #!/bin/bash
 if [[ $* == *ifconfig.me* ]]; then echo 127.0.0.1; exit; fi
+if [[ $* == *'/keep/playlist.m3u'* ]]; then echo '#EXTM3U'; exit; fi
 cp "$FIXTURE/release/$(basename "${!#}")" "${!#}"
 EOF
 export FIXTURE=$work
@@ -41,7 +42,7 @@ cat > "$project/hls-prism" <<'EOF'
 #!/bin/sh
 case $1 in
   import|export) exec "$FIXTURE/importer" "$@" ;;
-  version) echo "hls-prism v2.4.0" ;;
+  version) echo "hls-prism v2.4.1" ;;
   stats)
     if [ -n "$LEGACY_STATS" ]; then
       [ "$2" != --menu ] || exit 2
@@ -60,7 +61,7 @@ EOF
 chmod +x "$work/bin/"* "$project/hls-prism" "$project/scripts/menu.sh"
 cp "$project/scripts/menu.sh" "$work/release/"
 cp "$project/hls-prism" "$work/release/hls-prism-linux-amd64"
-echo v2.4.0 > "$work/release/version.txt"
+echo v2.4.1 > "$work/release/version.txt"
 (cd "$work/release" && sha256sum menu.sh hls-prism-* version.txt > checksums.txt)
 git init -q -b main "$project"
 git -C "$project" add scripts go.mod
@@ -69,7 +70,7 @@ git clone -q "$project" "$work/upstream"
 echo updated > "$work/upstream/updated"
 git -C "$work/upstream" add updated
 git -C "$work/upstream" -c user.name=test -c user.email=test@example.org commit -qm release
-git -C "$work/upstream" tag v2.4.0
+git -C "$work/upstream" tag v2.4.1
 for invalid in 'hls-menu # menu' 0 65536 19090; do
   if RELAY_PORT="$invalid" sh "$project/scripts/install.sh" </dev/null; then exit 1; fi
   test ! -e "$project/prism.env"
@@ -113,9 +114,16 @@ step("按数字选择", "3")
 step("请选择 [0-5]", "2\n")
 step("新用户名", "\x03")
 step("请选择 [0-5]", "0\n")
-step("按数字选择", "0")
+step("请选择 [0-8]:", "5")
+step("用户名 [回车返回]", "maix\x08n\n")
+step("请选择 [0-5]", "9\x7f4\n")
+step("按回车返回菜单", "\n")
+step("请选择 [0-8]:", "0")
 assert os.waitpid(pid, 0)[1] == 0
 PY
+grep -Fxq '720p,480p' "$project/config/tokens/main.profiles"
+printf '5main\n5\n\n0' | "$work/bin/hls-menu" > "$work/log"
+test ! -e "$project/config/tokens/main.profiles"
 cmp "$project/config/channels.conf" "$work/initial"
 ! compgen -G "$project/config/.import.*" >/dev/null || exit 1
 printf '10\n20\n30\n40\n70\n80\n0' | "$work/bin/hls-menu" > "$work/log"
@@ -127,7 +135,7 @@ for label in '1) 查看频道' '2) 单频道添加（M3U8）' '8) 测试播放' 
 done
 printf '5main\n9\n\n0' | "$work/bin/hls-menu" > "$work/log"
 [[ $(grep -c '配置目录：' "$work/log") -eq 4 ]]
-for label in '1) 1080p' '2) 720p' '3) 480p' '4) 恢复频道默认'; do
+for label in '1) 1080p' '2) 720p' '3) 480p' '4) 720p+480p（混合）' '5) 恢复频道默认'; do
   grep -Fxq "  $label" "$work/log"
 done
 printf '0' | NO_STATS=1 "$work/bin/hls-menu" > "$work/log"

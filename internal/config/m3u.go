@@ -87,6 +87,12 @@ func parseTrack(line string) (TVGuide, string, string, error) {
 	return TVGuide{}, "", "", fmt.Errorf("EXTINF 缺少分隔符或引号未闭合")
 }
 
+// TrackTitle reads the display label after the first unquoted comma.
+func TrackTitle(line string) string {
+	_, title, _, _ := parseTrack(line)
+	return title
+}
+
 func header(epg string) string {
 	if epg == "" {
 		return "#EXTM3U"

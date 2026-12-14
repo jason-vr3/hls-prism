@@ -340,8 +340,11 @@ warn() { echo -e "${C_YELLOW}$*${C_RESET}"; }
 # Only interrupt the active read. Keep 0 valid in free text such as usernames.
 ask() {
   local reply
+  local -a edit=()
+  # Readline accepts both Ctrl-H and DEL. Keep pasted playlists line-oriented.
+  if [[ -t 0 && -n $2 ]]; then edit=(-e); fi
   trap 'trap - INT; echo >&2; return 130' INT
-  if ! IFS= read -r -p "$2" reply; then
+  if ! IFS= read -r "${edit[@]}" -p "$2" reply; then
     trap - INT
     return 130
   fi
@@ -890,12 +893,13 @@ profiles_menu() {
   fi
   file="$TOKEN_DIR/$user.profiles"
   menu_header "清晰度与订阅 / $user"
-  printf '  %s\n' '1) 1080p' '2) 720p' '3) 480p' '4) 恢复频道默认' '0) 返回'
-  ask choice "多选用逗号分隔，如 2,3。回车仅查看链接: " || return
+  printf '  %s\n' '1) 1080p' '2) 720p' '3) 480p' '4) 720p+480p（混合）' '5) 恢复频道默认' '0) 返回'
+  ask choice "请选择 [0-5]，1-3 可用逗号多选，回车查看订阅: " || return
+  [[ $choice != 4 ]] || choice=2,3
   case "$choice" in
     "") ;;
     0) return ;;
-    4) rm -f "$file" || { fail "无法恢复默认"; pause; return; } ;;
+    5) rm -f "$file" || { fail "无法恢复默认"; pause; return; } ;;
     *)
       if ! [[ "$choice" =~ ^[123](,[123])*$ ]]; then
         fail "请输入 1、2、3 或其组合"; pause; return
@@ -1394,7 +1398,7 @@ status_panel() {
   fi
 
   clear 2>/dev/null || true
-  echo -e "${C_BOLD}━━━━ HLS-Prism v2.4.0 · hls-menu ━━━━${C_RESET}"
+  echo -e "${C_BOLD}━━━━ HLS-Prism v2.4.1 · hls-menu ━━━━${C_RESET}"
   echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
   echo " 安装方式：$mode"
   echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"
@@ -1415,7 +1419,7 @@ main_menu() {
       '5) 清晰度与订阅' '6) 升级软件' '7) 卸载软件' '8) 备份与恢复' '0) 退出'
     echo "  ──────────────────────────────"
     if [[ -n $T ]]; then printf ' 主用户订阅地址：main\nhttp://%s/%s/playlist.m3u\n' "$hp" "$T"; else echo " 主用户订阅地址：main 未配置"; fi
-    echo "按数字选择 · 每 2 秒刷新"
+    printf '按数字选择 · 每 2 秒刷新，请选择 [0-8]:'
 
     opt=""
     if read -t 2 -n 1 -s opt 2>/dev/null; then

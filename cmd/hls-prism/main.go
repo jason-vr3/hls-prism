@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -24,7 +25,7 @@ import (
 	"github.com/jason-vr3/hls-prism/internal/stats"
 )
 
-var version = "v2.4.0"
+var version = "v2.4.1"
 
 func envOr(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -181,6 +182,57 @@ func cmdServe(args []string) {
 	_ = adminHTTP.Shutdown(ctx)
 }
 
+// Ask the running service so the CLI sees exactly the same rendition filter
+// as the player. Docker's internal listen port can differ from the host port.
+func subscription(tok, hostPort, publicPort string) (string, error) {
+	if !config.ValidateToken(tok) {
+		return "", errors.New("无效 Token")
+	}
+	_, port, err := net.SplitHostPort(envOr("LISTEN_ADDR", ":"+publicPort))
+	if err != nil {
+		return "", errors.New("无效的监听端口")
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+port+"/"+tok+"/playlist.m3u", nil)
+	if err != nil {
+		return "", errors.New("无效的本机订阅地址")
+	}
+	req.Host = hostPort
+	client := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", errors.New("本机服务无法访问")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	const limit = 32 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil || len(data) > limit || !strings.HasPrefix(string(data), "#EXTM3U") {
+		return "", errors.New("订阅响应无效或过大")
+	}
+	return string(data), nil
+}
+
+func printLinks(w io.Writer, tok, hostPort, publicPort string) {
+	body, err := subscription(tok, hostPort, publicPort)
+	if err != nil {
+		fmt.Fprintf(w, "  无法读取实际订阅（%v），请稍后重试\n", err)
+		return
+	}
+	lines := strings.Split(body, "\n")
+	count := 0
+	for i, line := range lines {
+		if !strings.HasPrefix(line, "#EXTINF:") || i+1 >= len(lines) {
+			continue
+		}
+		title := config.TrackTitle(line)
+		fmt.Fprintf(w, "  %s: %s\n", title, lines[i+1])
+		count++
+	}
+	fmt.Fprintf(w, "  订阅共 %d 条播放链接\n", count)
+}
+
 func cmdToken(args []string) {
 	fs := flag.NewFlagSet("token", flag.ExitOnError)
 	configDir := fs.String("config-dir", envOr("CONFIG_DIR", "./config"), "Config directory")
@@ -234,9 +286,7 @@ func cmdToken(args []string) {
 			tok := users[u]
 			fmt.Printf("=== %s ===\n", u)
 			fmt.Printf("M3U 订阅: http://%s/%s/playlist.m3u\n", hostPort, tok)
-			for _, ep := range store.UserEndpoints(u) {
-				fmt.Printf("  %s (%s): http://%s/%s/%s/index.m3u8\n", ep.Channel.Name, ep.Profile, hostPort, tok, ep.OutID)
-			}
+			printLinks(os.Stdout, tok, hostPort, *publicPort)
 			fmt.Println()
 		}
 
@@ -281,11 +331,7 @@ func cmdToken(args []string) {
 		triggerReload(*admin)
 		fmt.Printf("已创建用户 %s（热重载生效，不断现有连接）\n", user)
 		fmt.Printf("M3U 订阅: http://%s/%s/playlist.m3u\n", hostPort, tok)
-		if store, err := config.NewStore(channelsPath, tokensDir); err == nil {
-			for _, ep := range store.UserEndpoints(user) {
-				fmt.Printf("  %s (%s): http://%s/%s/%s/index.m3u8\n", ep.Channel.Name, ep.Profile, hostPort, tok, ep.OutID)
-			}
-		}
+		printLinks(os.Stdout, tok, hostPort, *publicPort)
 
 	case "rm", "remove", "del":
 		if len(subArgs) < 2 {
@@ -358,16 +404,11 @@ func cmdToken(args []string) {
 			os.Exit(1)
 		}
 		tok := strings.TrimSpace(string(b))
-		store, err := config.NewStore(channelsPath, tokensDir)
+		body, err := subscription(tok, hostPort, *publicPort)
 		if err != nil {
 			log.Fatal(err)
 		}
-		eps := store.UserEndpoints(user)
-		fmt.Println(config.PlaylistHeader(eps))
-		for _, ep := range eps {
-			fmt.Println(ep.Channel.Info(fmt.Sprintf("%s (%s)", ep.Channel.Name, ep.Profile)))
-			fmt.Printf("http://%s/%s/%s/index.m3u8\n", hostPort, tok, ep.OutID)
-		}
+		fmt.Print(body)
 
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown token subcommand: %s\n", sub)

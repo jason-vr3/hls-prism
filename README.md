@@ -4,13 +4,18 @@
 
 ## 一键安装
 
-以 root 登录，确认 `/root/hls-prism` 尚不存在。选择 **1 裸机** 或 **2 Docker Compose**，填写播放器可访问的 IPv4 或域名及端口（默认 8080）。
+以 root 登录，选择安装方式，填写播放器可访问的 IPv4 或域名及端口。两种方式可同时运行，端口须不同，频道、用户和备份各自独立。
+
+| 安装方式 | 目录 | 宿主机命令 | 默认端口 |
+| --- | --- | --- | --- |
+| 1 裸机 | `/root/hls-prism` | `hls-menu` | 8080 |
+| 2 Docker | `/root/hls-prism-docker` | `hls-docker-menu` | 8081 |
 
 ```sh
 curl -fsSL https://github.com/jason-vr3/hls-prism/releases/latest/download/install.sh | sh
 ```
 
-安装完成后输入 **`hls-menu`**，按 **2 → 2** 添加单个 M3U8，或按 **2 → 5** 导入远程 [channels.m3u](config/channels.example.m3u)。按 **2 → 9** 导出上游清单。返回首页复制播放器订阅地址。
+安装完成后输入对应的管理命令，按 **2 → 2** 添加单个 M3U8，或按 **2 → 5** 导入远程 [channels.m3u](config/channels.example.m3u)。按 **2 → 9** 导出上游清单。返回首页复制播放器订阅地址。
 
 <details>
 <summary>安装前准备</summary>
@@ -31,7 +36,7 @@ OpenWrt 请准备 Bash、支持 HTTPS 的 Git、curl、CA 证书、sha256sum 和
 
 ## 分步安装
 
-与一键安装二选一。以下两组命令只执行一组，任一步失败即停止。
+与一键安装二选一。按需选择，任一步失败即停止。
 
 **裸机**（Ubuntu、Debian、OpenWrt 原生）
 
@@ -50,8 +55,8 @@ prism_native
 ```sh
 prism_docker() {
   cd /root || return 1
-  git clone https://github.com/jason-vr3/hls-prism.git || return 1
-  cd hls-prism || return 1
+  git clone https://github.com/jason-vr3/hls-prism.git hls-prism-docker || return 1
+  cd hls-prism-docker || return 1
   sh scripts/setup.sh docker
 }
 prism_docker
@@ -59,7 +64,7 @@ prism_docker
 
 ## 日常管理
 
-在宿主机运行 `hls-menu`。如果 OpenWrt 找不到命令，先执行 `bash /root/hls-prism/scripts/menu.sh`，升级后执行 `bash /root/hls-prism/scripts/menu.sh --install-command` 注册快捷命令。
+找不到命令时，重新运行一键安装脚本，选 **3 管理裸机** 或 **4 管理 Docker**。旧 Docker 仍用 `/root/hls-prism` 和 `hls-menu`，升级不会自动搬移数据。若要腾出裸机目录，先选 6 升级，再按[迁移说明](docs/usage.md#迁移旧-docker)操作。
 
 | 操作 | 菜单 |
 | --- | --- |
@@ -67,6 +72,7 @@ prism_docker
 | 升级 | 6 → `YES` |
 | 保留配置卸载 | 7 → 1 → `DELETE` |
 | 彻底卸载 | 7 → 2 → `DELETE ALL` |
+| 服务已移除，检查并清理残留 | 7 → 3 → `DELETE ALL` |
 | 备份与恢复 | 8 |
 
 彻底卸载会删除整个项目目录，请提前将备份复制到目录外。仅转发有权使用的媒体流，订阅地址含 Token，请勿公开。

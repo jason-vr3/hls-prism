@@ -42,3 +42,36 @@ printf '2\nDELETE ALL\n' | hls-docker-menu --uninstall
 [[ ! -d $dock && ! -L $work/bin/hls-docker-menu && -L $work/bin/hls-menu ]]
 "$native/hls-prism" stats --json >/dev/null
 echo "Dual deployment checks passed"
+
+# Repeat with an old Docker checkout. Fail the first start to test rollback.
+mkdir -p "$work/old/bin" "$work/old/hls-prism/scripts" "$work/old/hls-prism/config/tokens"
+export PATH="$work/old/bin:$PATH"
+legacy=$work/old/hls-prism
+cp go.mod docker-compose.yml "$legacy/"
+sed -i 's|ghcr.io/jason-vr3/hls-prism:latest|prism-dual-test|' "$legacy/docker-compose.yml"
+for script in migrate-docker.sh menu.sh; do
+  sed -e "s|/root/hls-prism|$legacy|g" -e "s|/usr/local/bin|$work/old/bin|g" -e "s|/usr/bin|$work/old/bin|g" \
+    -e 's/\$EUID == 0/1 == 1/g' "scripts/$script" > "$legacy/scripts/$script"
+done
+echo RELAY_PORT=30882 > "$legacy/.env"
+touch "$legacy/config/channels.conf"
+echo keep > "$legacy/config/tokens/main.txt"
+(cd "$legacy" && docker compose up -d --no-build --pull never)
+bash "$legacy/scripts/menu.sh" --install-command
+docker() {
+  if [[ $PWD == *-docker && $1 == compose && $2 == up ]]; then return 1; fi
+  command docker "$@"
+}
+export -f docker
+if printf 'MIGRATE\n' | bash "$legacy/scripts/migrate-docker.sh"; then exit 1; fi
+unset -f docker
+[[ -d $legacy && ! -e $legacy-docker && -L $work/old/bin/hls-menu ]]
+docker exec hls-prism hls-prism stats --json >/dev/null
+printf 'MIGRATE\n' | bash "$legacy/scripts/migrate-docker.sh"
+[[ ! -d $legacy && ! -L $work/old/bin/hls-menu && -L $work/old/bin/hls-docker-menu ]]
+grep -qx keep "$legacy-docker/config/tokens/main.txt"
+docker exec hls-prism-docker hls-prism stats --json >/dev/null
+(cd "$legacy-docker" && docker compose rm -sf hls-prism)
+printf '3\nDELETE ALL\n' | "$work/old/bin/hls-docker-menu" --uninstall
+[[ ! -d $legacy-docker && ! -L $work/old/bin/hls-docker-menu ]]
+echo "Migration and residual cleanup checks passed"

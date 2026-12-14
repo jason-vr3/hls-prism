@@ -10,7 +10,7 @@
 https://example.org/live/76/master.m3u8
 ```
 
-| hls-menu | 用途 |
+| 管理菜单 | 用途 |
 | --- | --- |
 | 2 → 2 | 单个 M3U8 直链，输入名称和分组 |
 | 2 → 3 | 粘贴清单，单独输入 END 完成 |
@@ -59,3 +59,13 @@ ch2|示例频道 2|Live|https://origin.example.com/live/ch2/master.m3u8|720p,108
 Docker 本地开发版使用 `docker compose up -d --build --pull never`，并检查实际运行版本。仅在可信网络或 HTTPS 反向代理后使用，管理端口保持在回环地址。
 
 在 Linux 上使用 Go 1.23 或更高版本运行 `bash scripts/verify.sh`，执行脚本语法检查、静态检查、模拟源测试和临时编译。安装 GCC 并启用 CGO 时还运行竞态检测。该脚本不启动生产服务。
+
+## 迁移旧 Docker
+
+仅在旧 Docker 占用 `/root/hls-prism` 且需要同时安装裸机时执行。先将重要数据备份到项目目录外，通过菜单 6 升级到 v2.5.0 或更新版本。确保原容器运行，关闭其他菜单，执行以下命令。
+
+```sh
+bash /root/hls-prism/scripts/migrate-docker.sh
+```
+
+核对目录，输入 `MIGRATE`。迁移会短暂停播，将整个目录移至 `/root/hls-prism-docker`，沿用原端口、用户、配置和备份。成功后用 `hls-docker-menu` 管理，安装裸机时选不同端口。若新容器启动失败，脚本会尝试移回并启动原实例。若回退也失败，请保留现场，勿重复安装或卸载。

@@ -118,9 +118,14 @@ report_docker() (
 
 report_removal() {
   local path
+  local -a paths=(/usr/local/bin/hls-menu /usr/bin/hls-menu /usr/local/bin/hls-prism-menu)
+  if [[ $BACKEND == baremetal ]]; then
+    paths+=(/usr/local/bin/hls-prism /etc/systemd/system/hls-prism.service /etc/init.d/hls-prism)
+  elif [[ ${DOCKER_DIR:-} == /root/hls-prism-docker ]]; then
+    paths=(/usr/local/bin/hls-docker-menu /usr/bin/hls-docker-menu)
+  fi
   echo "卸载复查（仅检查标准路径和项目名称）"
-  for path in "$@" /usr/local/bin/hls-menu /usr/bin/hls-menu /usr/local/bin/hls-docker-menu /usr/bin/hls-docker-menu /usr/local/bin/hls-prism-menu /usr/local/bin/hls-prism \
-      /etc/systemd/system/hls-prism.service /etc/init.d/hls-prism; do
+  for path in "$@" "${paths[@]}"; do
     if [[ -e $path || -L $path ]]; then echo "仍存在 $path"; else echo "已不存在 $path"; fi
   done
   if [[ $BACKEND == docker ]]; then report_docker; fi
@@ -148,7 +153,7 @@ plan_purge() {
     is_checkout "$base" || { echo "缺少项目标识，停止清理"; return 1; }
   fi
   if [[ $BACKEND == docker ]]; then
-    [[ -f $base/docker-compose.yml && ! -e $base/prism.env ]] || return 1
+    [[ -f $base/docker-compose.yml && ! -e $base/prism.env ]] || { echo "Docker 目录存在裸机配置或缺少 Compose 文件"; return 1; }
     [[ $(prism_compose config --services) == hls-prism ]] ||
       { echo "Compose 项目包含其他服务，停止清理"; return 1; }
   elif [[ -e $base/.env ]]; then
@@ -221,8 +226,8 @@ purge_leftovers() (
     remaining=$(prism_compose ps -a -q hls-prism)
     [[ -z $remaining ]] || { echo "容器尚在，请使用 --uninstall"; exit 1; }
   elif [[ $BACKEND == baremetal ]]; then
-    [[ ! -e /etc/systemd/system/hls-prism.service && ! -e /etc/init.d/hls-prism &&
-       ! -e /usr/local/bin/hls-prism ]] || { echo "请先使用 --uninstall 卸载"; exit 1; }
+    [[ ! -e /etc/systemd/system/hls-prism.service && ! -e /etc/init.d/hls-prism ]] || { echo "服务仍在，请先选 7 → 2 卸载"; exit 1; }
+    if [[ -e /usr/local/bin/hls-prism && $(readlink /usr/local/bin/hls-prism || true) != /root/hls-prism/hls-prism ]]; then echo "发现独立程序，请先核实"; exit 1; fi
     base=/root/hls-prism
     if [[ -d /opt/hls-prism/config ]]; then
       [[ ! -d $base ]] || { echo "检测到多个目录，请先核实"; exit 1; }
@@ -236,10 +241,15 @@ purge_leftovers() (
   fi
   if [[ ! -e $base ]]; then echo "没有检测到残留目录"; exit 0; fi
   if [[ $BACKEND == baremetal && -e $base/.env ]]; then echo "检测到 Docker 配置，请指定正确部署方式"; exit 1; fi
+  [[ ! -e $base/.prism-maintenance ]] || { echo "存在维护任务，请先核实"; exit 1; }
   plan_purge
   read -rp "输入 DELETE ALL 永久清除上述目录: " answer
   [[ $answer == 'DELETE ALL' ]] || exit 0
-  if [[ $BACKEND == docker ]]; then prism_compose down; fi
+  if [[ $BACKEND == docker ]]; then
+    remaining=$(prism_compose ps -a -q hls-prism)
+    [[ -z $remaining ]] || exit 1
+    prism_compose down
+  fi
   remove_trees
 )
 if [[ ${1:-} == --purge-leftovers ]]; then
@@ -289,7 +299,7 @@ case "$BACKEND" in
     ENV_FILE=$INSTALL_DIR/prism.env
     if [[ ! -f $ENV_FILE ]]; then
       echo "缺少服务配置 $ENV_FILE，仅允许检查残留"
-      [[ $project == "$INSTALL_DIR" ]] || exit 1
+      [[ $project == "$INSTALL_DIR" && ${1:-} != --install-command ]] || exit 1
       purge_leftovers; exit $?
     fi
     . "$ENV_FILE"

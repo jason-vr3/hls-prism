@@ -337,7 +337,40 @@ ok()   { echo -e "${C_GREEN}[OK]${C_RESET} $*"; }
 fail() { echo -e "${C_RED}[FAIL]${C_RESET} $*"; }
 info() { echo -e "${C_CYAN}$*${C_RESET}"; }
 warn() { echo -e "${C_YELLOW}$*${C_RESET}"; }
-pause() { echo ""; read -rp "按回车返回菜单..." _; }
+# Only interrupt the active read. Keep 0 valid in free text such as usernames.
+ask() {
+  local reply
+  trap 'trap - INT; echo >&2; return 130' INT
+  if ! IFS= read -r -p "$2" reply; then
+    trap - INT
+    return 130
+  fi
+  trap - INT
+  [[ $reply != :q ]] || return 130
+  case ${3:-text} in
+    required) [[ -n $reply && $reply != 0 ]] || return 130 ;;
+    nonempty) [[ -n $reply ]] || return 130 ;;
+  esac
+  printf -v "$1" '%s' "$reply"
+}
+
+pause() { echo ""; ask _ "按回车返回菜单..." || return 0; }
+
+# Ctrl+C is delivered to both the waiting shell and its interactive child.
+# Keep the parent's signal handler out of the child's cleanup/rollback traps.
+dialog() {
+  trap ':' INT
+  "$@"
+  local result=$?
+  trap - INT
+  return "$result"
+}
+
+run_form() {
+  dialog "$@"
+  local result=$?
+  if [[ $result != 130 ]]; then pause; fi
+}
 
 # --- 后端原语 ---
 prism_cli() {
@@ -357,39 +390,44 @@ import_channels() (
   menu_header "频道管理 / 导入频道"
   case $kind in
     2)
-      read -rp "直播源 HTTP(S) 地址: " address
-      read -rp "频道名称: " name
-      read -rp "分组 [Live]: " group
+      ask address "直播源 HTTP(S) 地址 [回车或 0 返回]: " required || exit 130
+      ask name "频道名称 [回车返回]: " nonempty || exit 130
+      ask group "分组 [回车默认 Live，:q 返回]: " || exit 130
       [[ -n $name && $name != *,* && $name != *'|'* && $group != *'|'* ]] || { fail "请检查名称和分组"; exit 1; }
       printf '%s,#genre#\n%s,%s\n' "${group:-Live}" "$name" "$address" > "$work/input"
       ;;
     3)
-      echo "粘贴 名称,URL 或 M3U，单独输入 END 完成"
-      while IFS= read -r line; do
+      echo "粘贴 名称,URL 或 M3U，单独输入 END 完成，:q 返回"
+      while true; do
+        ask line "" || exit 130
+        [[ $line != 0 ]] || exit 130
+        [[ -n $line || -s $work/input ]] || exit 130
         [[ $line == END ]] && break
         printf '%s\n' "$line"
       done > "$work/input"
-      [[ $line == END ]] || exit 1
+      [[ -s $work/input ]] || exit 130
       ;;
     4)
-      read -rp "宿主机 M3U/TXT 文件路径: " file
+      ask file "宿主机清单路径 [回车或 0 返回]: " required || exit 130
       [[ -f $file ]] || { fail "文件不存在"; exit 1; }
       head -c 4194305 "$file" > "$work/input"
       ;;
     5)
-      read -rsp "远程 M3U/TXT 订阅地址（隐藏输入）: " address
-      echo
+      echo "  输入上游频道清单的直链（M3U / TXT / channels.conf），仅本次导入。"
+      echo "  单个直播源请返回选 2。地址明文显示，请注意隐私。"
+      ask address "清单网址 [回车、0 或 Ctrl+C 返回]: " required || exit 130
+      [[ $address == http://* || $address == https://* ]] || { fail "请填写 HTTP(S) 直链"; exit 1; }
       curl -fsSL --proto '=http,https' --proto-redir '=http,https' --max-time 25 --max-filesize 4194304 "$address" -o "$work/input"
       ;;
   esac
   menu_header "频道管理 / 导入方式"
   printf '  %s\n' '1) 追加去重' '2) 合并更新' '3) 覆盖全部' '0) 取消'
-  read -rp "请选择 [默认 1]: " mode
+  ask mode "请选择 [默认 1]: " || exit 130
   case $mode in
     1|"") mode=append ;;
     2) mode=merge ;;
     3) mode=replace ;;
-    *) return 0 ;;
+    *) exit 130 ;;
   esac
   if [[ ! -f $CHANNELS_CONF ]]; then touch "$CHANNELS_CONF"; fi
   cp "$CHANNELS_CONF" "$work/before"
@@ -400,11 +438,11 @@ import_channels() (
   fi
   [[ -s $work/next ]] || exit 1
   if [[ $mode == replace ]]; then
-    read -rp "原有频道将全部替换，输入 REPLACE 确认: " answer
-    [[ $answer == REPLACE ]] || return 0
+    ask answer "原有频道将全部替换，输入 REPLACE 确认，回车取消: " || exit 130
+    [[ $answer == REPLACE ]] || exit 130
   else
-    read -rp "确认写入？[y/N] " answer
-    [[ $answer == [yY] ]] || return 0
+    ask answer "确认写入？[y/N] " || exit 130
+    [[ $answer == [yY] ]] || exit 130
   fi
   mkdir "$CONFIG_DIR/.channel-lock" || { fail "其他管理员正在写入"; exit 1; }
   trap 'rmdir "$CONFIG_DIR/.channel-lock"; rm -rf -- "$work"' EXIT
@@ -644,9 +682,8 @@ add_token_menu() {
   echo -e "${C_BOLD}====== 新增用户 ======${C_RESET}"
   echo "支持字母、数字、中文、下划线和短横线（不含空格和 /），例如: 手机、朋友A、tv"
   echo ""
-  read -rp "请输入新用户名: " name
-  [ -z "$name" ] && { warn "名字不能为空"; pause; return; }
-  read -rp "自定义 Token（8-64位字母/数字/_/-）[直接回车则自动随机生成]: " custom_tok
+  ask name "新用户名 [回车返回]: " nonempty || return
+  ask custom_tok "自定义 Token（8-64位字母/数字/_/-）[回车随机，:q 返回]: " || return
   if [ -n "$custom_tok" ]; then
     prism_cli token add "$name" "$custom_tok"
   else
@@ -661,10 +698,10 @@ remove_token_menu() {
   echo "现有用户:"
   ls "$TOKEN_DIR"/*.txt 2>/dev/null | xargs -r -n1 basename -s .txt 2>/dev/null || ls "$TOKEN_DIR" 2>/dev/null | sed 's/\.txt$//'
   echo ""
-  read -rp "请输入要删除的用户名: " name
+  ask name "删除用户名 [回车返回]: " nonempty || return
   [ -z "$name" ] && return
   if [ "$name" = "main" ]; then
-    read -rp "确定要删 main 吗？这会断掉你自己的主链接 (y/N): " yn
+    ask yn "确定要删 main 吗？这会断掉你自己的主链接 (y/N): " || return
     [ "$yn" != "y" ] && [ "$yn" != "Y" ] && return
   fi
   prism_cli token rm "$name"
@@ -676,16 +713,16 @@ rotate_token_menu() {
   echo -e "${C_BOLD}====== 轮换 / 自定义用户 Token ======${C_RESET}"
   ls "$TOKEN_DIR"/*.txt 2>/dev/null | xargs -r -n1 basename -s .txt 2>/dev/null || ls "$TOKEN_DIR" 2>/dev/null | sed 's/\.txt$//'
   echo ""
-  read -rp "请输入要轮换的用户名 [回车默认 main]: " name
+  ask name "轮换用户名 [回车默认 main，:q 返回]: " || return
   [ -z "$name" ] && name="main"
   echo ""
-  read -rp "自定义 Token（8-64位字母/数字/_/-）[直接回车则自动随机生成]: " custom_tok
+  ask custom_tok "自定义 Token（8-64位字母/数字/_/-）[回车随机，:q 返回]: " || return
   if [ -n "$custom_tok" ]; then
     echo "将把用户 $name 的 Token 设为自定义值: $custom_tok"
   else
     echo "将为用户 $name 自动随机生成新 Token"
   fi
-  read -rp "确定更新吗？旧链接将立刻失效 (y/N): " yn
+  ask yn "确定更新吗？旧链接将立刻失效 (y/N): " || return
   [ "$yn" != "y" ] && [ "$yn" != "Y" ] && return
   if [ -n "$custom_tok" ]; then
     prism_cli token rotate "$name" "$custom_tok"
@@ -700,7 +737,7 @@ gen_m3u_menu() {
   echo -e "${C_BOLD}====== 生成 M3U 频道清单 & 在线订阅 ======${C_RESET}"
   ls "$TOKEN_DIR"/*.txt 2>/dev/null | xargs -r -n1 basename -s .txt 2>/dev/null || ls "$TOKEN_DIR" 2>/dev/null | sed 's/\.txt$//'
   echo ""
-  read -rp "请输入用户名 [回车默认 main]: " name
+  ask name "用户名 [回车默认 main，:q 返回]: " || return
   [ -z "$name" ] && name="main"
   [ -f "$TOKEN_DIR/$name.txt" ] || { fail "没有这个用户"; pause; return; }
   local T hp
@@ -740,7 +777,7 @@ change_port_menu() {
   echo -e "${C_BOLD}====== 改对外端口 ======${C_RESET}"
   echo "当前端口: $RELAY_PORT"
   echo ""
-  read -rp "新端口 [回车取消]: " np
+  ask np "新端口 [回车或 0 返回]: " required || return
   [ -z "$np" ] && return
   case "$np" in ''|*[!0-9]*|0*|??????*|19090) fail "请输入有效端口，避开管理端口 19090"; pause; return;; esac
   if [ "$np" -lt 1 ] || [ "$np" -gt 65535 ]; then fail "端口范围 1-65535"; pause; return; fi
@@ -786,7 +823,7 @@ change_cache_menu() {
   echo "当前上限: ${CACHE_MB} MB（全在内存，零硬盘写入）"
   echo "建议：路由器 32-64 MB，VPS 64-256 MB"
   echo ""
-  read -rp "新上限 MB [回车取消]: " nc
+  ask nc "新上限 MB [回车或 0 返回]: " required || return
   [ -z "$nc" ] && return
   case "$nc" in ''|*[!0-9]*) fail "只能是数字"; pause; return;; esac
   if [ "$nc" -lt 16 ] || [ "$nc" -gt 2048 ]; then fail "范围 16-2048 MB"; pause; return; fi
@@ -817,18 +854,19 @@ profiles_menu() {
     if [ -f "$TOKEN_DIR/$user.profiles" ]; then p=$(cat "$TOKEN_DIR/$user.profiles"); fi
     printf "  %s  [%s]\n" "$user" "$p"
   done
-  read -rp "用户名（留空返回）: " user || return
+  ask user "用户名 [回车返回]: " nonempty || return
   [ -n "$user" ] || return
   if [[ "$user" == */* || "$user" == *..* || ! -f "$TOKEN_DIR/$user.txt" ]]; then
     fail "用户不存在"; pause; return
   fi
   file="$TOKEN_DIR/$user.profiles"
   menu_header "清晰度与订阅 / $user"
-  printf '  %s\n' '1) 1080p' '2) 720p' '3) 480p' '0) 恢复频道默认'
-  read -rp "多选用逗号分隔，如 2,3。回车仅查看链接: " choice || return
+  printf '  %s\n' '1) 1080p' '2) 720p' '3) 480p' '4) 恢复频道默认' '0) 返回'
+  ask choice "多选用逗号分隔，如 2,3。回车仅查看链接: " || return
   case "$choice" in
     "") ;;
-    0) rm -f "$file" || { fail "无法恢复默认"; pause; return; } ;;
+    0) return ;;
+    4) rm -f "$file" || { fail "无法恢复默认"; pause; return; } ;;
     *)
       if ! [[ "$choice" =~ ^[123](,[123])*$ ]]; then
         fail "请输入 1、2、3 或其组合"; pause; return
@@ -867,7 +905,7 @@ submenu_status() {
     echo ""
     echo "  0) 返回主菜单"
     echo ""
-    read -rp "请选择 [0-3]: " o || return
+    ask o "请选择 [0-3]: " || return
     case "$o" in
       1) show_status ;;
       2) show_bandwidth ;;
@@ -882,11 +920,11 @@ submenu_channel() {
   while true; do
     menu_header "频道管理"
     printf '  %s\n' '1) 查看频道' '2) 单频道添加' '3) 批量粘贴' '4) 本地文件' \
-      '5) 远程订阅' '6) 编辑或删除' '7) 测试上游' '8) 测试播放' '0) 返回主菜单'
-    read -rp "请选择 [0-8]: " o || return
+      '5) 远程订阅（导入频道清单）' '6) 编辑或删除' '7) 测试上游' '8) 测试播放' '0) 返回主菜单'
+    ask o "请选择 [0-8]: " || return
     case "$o" in
       1) show_channels ;;
-      2|3|4|5) import_channels "$o"; pause ;;
+      2|3|4|5) run_form import_channels "$o" ;;
       6) edit_channels ;;
       7) test_upstream ;;
       8) test_downstream ;;
@@ -907,7 +945,7 @@ submenu_token() {
     echo ""
     echo "  0) 返回主菜单"
     echo ""
-    read -rp "请选择 [0-5]: " o || return
+    ask o "请选择 [0-5]: " || return
     case "$o" in
       1) list_tokens_menu ;;
       2) add_token_menu ;;
@@ -930,7 +968,7 @@ submenu_service() {
     echo ""
     echo "  0) 返回主菜单"
     echo ""
-    read -rp "请选择 [0-4]: " o || return
+    ask o "请选择 [0-4]: " || return
     case "$o" in
       1) reload_menu ;;
       2) restart_service_menu ;;
@@ -952,7 +990,7 @@ backup_menu() (
     { fail "请确认频道文件和用户目录"; exit 1; }
   menu_header "备份与恢复"
   printf '  %s\n' '1) 备份频道和用户' '2) 恢复频道和用户' '0) 返回主菜单'
-  read -rp "请选择 [0-2]: " choice
+  ask choice "请选择 [0-2]: " required || exit 130
   case $choice in
     1) ;;
     2)
@@ -964,12 +1002,12 @@ backup_menu() (
         printf '%d  %s\n' "${#snapshots[@]}" "$item"
       done
       (( ${#snapshots[@]} )) || { warn "未找到备份"; return 0; }
-      read -rp "备份序号: " index
+      ask index "备份序号 [回车或 0 返回]: " required || exit 130
       [[ $index =~ ^[1-9][0-9]{0,4}$ ]] && (( index <= ${#snapshots[@]} )) || return 1
       selected=${snapshots[index-1]}/config
-      read -rp "将恢复频道和所有用户，当前配置会先备份。输入 RESTORE: " answer
-      [[ $answer == RESTORE ]] || return 0 ;;
-    *) return 0 ;;
+      ask answer "将恢复频道和所有用户，当前配置会先备份。输入 RESTORE，回车取消: " || exit 130
+      [[ $answer == RESTORE ]] || exit 130 ;;
+    *) exit 130 ;;
   esac
   mkdir "$base/.prism-maintenance" || return 1
   trap 'rmdir "$base/.prism-maintenance"' EXIT
@@ -1020,7 +1058,7 @@ uninstall_menu() {
   echo "  1) 卸载服务，保留项目、配置和用户"
   echo "  2) 彻底卸载，删除整个项目目录及用户数据"
   echo "  0) 返回"
-  read -rp "请选择: " choice || return
+  ask choice "请选择: " || return
   case $choice in
     1) maintenance_menu remove ;;
     2) maintenance_menu purge ;;
@@ -1099,11 +1137,11 @@ maintain_prism() (
   if [[ $action == purge ]]; then
     plan_purge
     warn "同时移除服务和快捷命令。目录外备份不会删除，交互卸载后可逐个确认清理闲置的官方镜像。"
-    read -rp "输入 DELETE ALL 永久清除上述数据: " answer
+    ask answer "输入 DELETE ALL 永久清除上述数据: " || exit 130
     [[ $answer == 'DELETE ALL' ]] || exit 2
   elif [[ $action == remove ]]; then
     warn "将停止播放并删除服务程序或 Compose 容器。保留配置、备份及 Docker 镜像。"
-    read -rp "输入 DELETE 确认卸载，其他输入取消: " answer
+    ask answer "输入 DELETE 确认卸载，其他输入取消: " || exit 130
     [[ $answer == DELETE ]] || exit 2
   else
     if [[ -n $repo ]]; then
@@ -1115,7 +1153,7 @@ maintain_prism() (
         { fail "检测到本地修改，请先保存并处理差异"; exit 1; }
     fi
     prism_cli version
-    read -rp "升级到 GitHub 最新正式版，播放会短暂中断。输入 YES 继续: " answer
+    ask answer "升级到 GitHub 最新正式版，播放会短暂中断。输入 YES 继续: " || exit 130
     [[ $answer == YES ]] || exit 2
   fi
 
@@ -1276,11 +1314,11 @@ maintain_prism() (
 
 maintenance_menu() {
   [[ $1 != upgrade ]] || menu_header "升级软件"
-  maintain_prism "$1"
+  dialog maintain_prism "$1"
   local result=$?
   case $result in
     0) exit 0 ;;
-    2) info "已取消" ;;
+    2|130) return "$result" ;;
     *) fail "维护失败，请检查上方提示" ;;
   esac
   pause
@@ -1326,7 +1364,7 @@ status_panel() {
   fi
 
   clear 2>/dev/null || true
-  echo -e "${C_BOLD}━━━━ HLS-Prism v2.3.6 · hls-menu ━━━━${C_RESET}"
+  echo -e "${C_BOLD}━━━━ HLS-Prism v2.3.7 · hls-menu ━━━━${C_RESET}"
   echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
   echo " 安装方式：$mode"
   echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"
@@ -1360,7 +1398,7 @@ main_menu() {
         5) profiles_menu ;;
         6) maintenance_menu upgrade ;;
         7) uninstall_menu ;;
-        8) backup_menu; pause ;;
+        8) run_form backup_menu ;;
         0) exit 0 ;;
         *) ;;
       esac

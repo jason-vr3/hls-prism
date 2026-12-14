@@ -12,7 +12,7 @@ docker_ready() {
     if [ -f /etc/openwrt_release ]; then
       echo "未安装 Docker。请通过 OpenWrt 软件包管理器安装 Docker 和 Compose 插件并启动 dockerd。"
     else
-      echo "未安装 Docker。请自行安装，或返回主菜单选 5 安装 Docker。"
+      printf '\033[33m未安装 Docker。\033[0m\n请自行安装，或返回主菜单选 5 安装 Docker。\n'
     fi
     return 1
   fi
@@ -63,37 +63,54 @@ install_docker() (
   echo "Docker 和 Compose 已就绪。请选择 2 安装 HLS-Prism。"
 )
 
+manage_project() {
+  if [ "$1" = 4 ]; then
+    dir=$docker_dir
+    label=Docker
+    install_choice=2
+    if [ ! -d "$dir" ] && [ -f "$native/.env" ]; then dir=$native; fi
+    if [ -e "$dir/prism.env" ]; then echo "检测到裸机配置，请先核对目录。"; return; fi
+  else
+    dir=$native
+    label=裸机
+    install_choice=1
+    if [ -e "$native/.env" ]; then echo "旧 Docker 占用此路径，请选 4 管理。"; return; fi
+  fi
+  if [ ! -d "$dir" ]; then
+    printf '\033[33m尚未安装 HLS-Prism（%s）。\033[0m\n请返回主菜单选 %s 安装。\n' "$label" "$install_choice"
+  elif [ ! -f "$dir/scripts/menu.sh" ]; then
+    echo "已有目录 $dir，但缺少 scripts/menu.sh。请先核对安装文件。"
+  elif ! command -v bash >/dev/null; then
+    echo "管理菜单需要 Bash，请先安装。"
+  elif ! bash "$dir/scripts/menu.sh"; then
+    echo "管理菜单运行失败，请检查上方提示。"
+  fi
+}
+
 setup() {
   native=/root/hls-prism
   docker_dir=/root/hls-prism-docker
   [ "$(id -u)" = 0 ] || stop "请以 root 运行。"
   mode=${1:-}
   while [ -z "$mode" ]; do
-    echo 'HLS-Prism'
+    printf '\n━━━━ HLS-Prism ━━━━\n'
     for path in "$native" "$docker_dir"; do
       if [ -d "$path" ]; then printf '  已有目录 %s\n' "$path"; fi
     done
     printf '  1) 安装裸机\n  2) 安装 HLS-Prism（Docker Compose）\n  3) 管理裸机\n  4) 管理 Docker\n  5) 安装 Docker 引擎和 Compose 插件\n\n  \033[33m0) 退出\033[0m\n请选择 [1]: '
     IFS= read -r choice
+    printf '\n'
     case "$choice" in
-      1|'') mode=native ;;
-      2) if docker_ready; then mode=docker; else echo "返回主菜单。"; fi ;;
-      5) install_docker || echo "未确认 Docker 就绪，请检查上方提示。"
-         echo "返回主菜单。" ;;
-      3|4)
-        dir=$native
-        if [ "$choice" = 4 ]; then
-          dir=$docker_dir
-          if [ ! -d "$dir" ] && [ -f "$native/.env" ]; then dir=$native; fi
-          [ ! -e "$dir/prism.env" ] || stop "检测到裸机配置，停止操作"
-        else
-          [ ! -e "$native/.env" ] || stop "旧 Docker 占用此路径，请选择 4"
-        fi
-        [ -f "$dir/scripts/menu.sh" ] || stop "未找到 $dir/scripts/menu.sh"
-        exec bash "$dir/scripts/menu.sh" ;;
+      1|'') mode=native; break ;;
+      2) if docker_ready; then mode=docker; break; fi ;;
+      3|4) manage_project "$choice" ;;
+      5) install_docker || echo "未确认 Docker 就绪，请检查上方提示。" ;;
       0) exit 0 ;;
-      *) stop "无效选项" ;;
+      *) echo "无效选项，请输入 0 到 5。" ;;
     esac
+    printf '\n\033[33m按回车返回主菜单…\033[0m'
+    IFS= read -r ignored || exit 0
+    printf '\n'
   done
   case "$mode" in
     native)

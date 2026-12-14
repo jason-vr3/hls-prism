@@ -57,24 +57,31 @@ EOF
   chmod +x "$work/isolated/curl" "$work/isolated/systemctl"
   export PATH="$work/isolated:$work/bin"
   trap 'if [[ -f "$work/log" ]]; then cat "$work/log"; fi' ERR
-  printf '2\n5\nn\n0\n' | sh "$work/setup.sh" > "$work/log" 2>&1
+  printf '2\n\n4\n\n3\n\n9\n\n0\n' | sh "$work/setup.sh" > "$work/log" 2>&1
+  grep -q '尚未安装 HLS-Prism（Docker）' "$work/log"
+  grep -q '尚未安装 HLS-Prism（裸机）' "$work/log"
+  grep -q '无效选项' "$work/log"
+  test "$(grep -c '按回车返回主菜单' "$work/log")" = 4
+  test "$(grep -c '请选择 ' "$work/log")" = 5
+  test ! -e "$work/project"
+  printf '2\n\n5\nn\n\n0\n' | sh "$work/setup.sh" > "$work/log" 2>&1
   grep -q '返回主菜单选 5' "$work/log"
   grep -q '已取消' "$work/log"
   test ! -e "$work/downloads"
   : > "$work/etc/openwrt_release"
-  printf '2\n5\n0\n' | sh "$work/setup.sh" > "$work/log" 2>&1
+  printf '2\n\n5\n\n0\n' | sh "$work/setup.sh" > "$work/log" 2>&1
   grep -q 'OpenWrt' "$work/log"
   test ! -e "$work/downloads"
   rm "$work/etc/openwrt_release"
-  printf '5\ny\n0\n' | DOWNLOAD_FAIL=1 sh "$work/setup.sh" > "$work/log" 2>&1
+  printf '5\ny\n\n0\n' | DOWNLOAD_FAIL=1 sh "$work/setup.sh" > "$work/log" 2>&1
   grep -q '下载 Docker 官方脚本失败' "$work/log"
-  printf '2\n5\ny\n5\n0\n' | sh "$work/setup.sh" > "$work/log" 2>&1
+  printf '2\n\n5\ny\n\n5\n\n0\n' | sh "$work/setup.sh" > "$work/log" 2>&1
   grep -q '已就绪' "$work/log"
   grep -q '不重复安装' "$work/log"
   grep -Fxq 'start docker' "$work/service"
-  printf '2\n0\n' | NO_PLUGIN=1 sh "$work/setup.sh" > "$work/log" 2>&1
+  printf '2\n\n0\n' | NO_PLUGIN=1 sh "$work/setup.sh" > "$work/log" 2>&1
   grep -q '缺少 Compose' "$work/log"
-  printf '2\n0\n' | DAEMON_OFF=1 sh "$work/setup.sh" > "$work/log" 2>&1
+  printf '2\n\n0\n' | DAEMON_OFF=1 sh "$work/setup.sh" > "$work/log" 2>&1
   grep -q '无法连接 Docker' "$work/log"
   test ! -d "$work/project-docker"
 )

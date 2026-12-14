@@ -47,7 +47,7 @@ check_project_files() (
       path=${BASH_REMATCH[2]}
     fi
     case $path in
-      go.mod|scripts/menu.sh|scripts/install.sh|docker-compose.yml|menu.sh|hls-prism|prism.env|prism.env.bak|.env|.env.bak|previous-commit|.prism-complete|config/channels.conf|config/channels.conf.bak|config/channels.example.conf|config/channels.example.m3u|config/tokens/.gitkeep) continue ;;
+      go.mod|scripts/menu.sh|scripts/install.sh|scripts/migrate-docker.sh|docker-compose.yml|menu.sh|hls-prism|prism.env|prism.env.bak|.env|.env.bak|previous-commit|.prism-complete|config/channels.conf|config/channels.conf.bak|config/channels.example.conf|config/channels.example.m3u|config/tokens/.gitkeep) continue ;;
     esac
     [[ $path =~ ^config/(tokens/[^/]+\.(txt|profiles)|channels(-[^/]+)?\.m3u)$ ]] && continue
     printf '发现未识别文件，请移出后重试：%s/%s\n' "$1" "$original"
@@ -1153,7 +1153,12 @@ uninstall_menu() {
   zero_option 返回
   ask choice "请选择: " || return
   case $choice in
-    3) purge_leftovers; [[ -d $project ]] || exit 0; pause ;;
+    3)
+      purge_leftovers
+      local result=$?
+      [[ -d $project ]] || exit "$result"
+      pause
+      return "$result" ;;
     1) maintenance_menu remove ;;
     2) maintenance_menu purge ;;
   esac

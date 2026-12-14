@@ -1,4 +1,6 @@
-#!/bin/bash
+#!/bin/sh
+# OpenWrt may provide bash outside /bin. Resolve it in the login PATH.
+if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 # hls-prism 统一管理菜单（支持 Docker / Ubuntu-Debian 裸机 / OpenWrt 原生）
 # 用法：bash scripts/menu.sh  或  hls-menu
 # 可用 PRISM_BACKEND=docker|baremetal 强制指定后端。
@@ -116,7 +118,7 @@ report_docker() (
 report_removal() {
   local path
   echo "卸载复查（仅检查标准路径和项目名称）"
-  for path in "$@" /usr/local/bin/hls-menu /usr/local/bin/hls-prism-menu /usr/local/bin/hls-prism \
+  for path in "$@" /usr/local/bin/hls-menu /usr/bin/hls-menu /usr/local/bin/hls-prism-menu /usr/local/bin/hls-prism \
       /etc/systemd/system/hls-prism.service /etc/init.d/hls-prism; do
     if [[ -e $path || -L $path ]]; then echo "仍存在 $path"; else echo "已不存在 $path"; fi
   done
@@ -186,7 +188,7 @@ remove_trees() {
   cd / || return 1
   for dir in "${trees[@]}"; do
     verify_tree "$dir" || return 1
-    for link in /usr/local/bin/hls-menu /usr/local/bin/hls-prism-menu /usr/local/bin/hls-prism; do
+    for link in /usr/local/bin/hls-menu /usr/bin/hls-menu /usr/local/bin/hls-prism-menu /usr/local/bin/hls-prism; do
       [[ -L $link ]] || continue
       target=$(readlink "$link") || return 1
       case $target in
@@ -337,6 +339,7 @@ ok()   { echo -e "${C_GREEN}[OK]${C_RESET} $*"; }
 fail() { echo -e "${C_RED}[FAIL]${C_RESET} $*"; }
 info() { echo -e "${C_CYAN}$*${C_RESET}"; }
 warn() { echo -e "${C_YELLOW}$*${C_RESET}"; }
+zero_option() { printf '\n  %b0) %s%b\n' "$C_YELLOW" "$1" "$C_RESET"; }
 # Only interrupt the active read. Keep 0 valid in free text such as usernames.
 ask() {
   local reply tty_state=""
@@ -456,7 +459,8 @@ import_channels() (
       ;;
   esac
   menu_header "频道管理 / 导入方式"
-  printf '  %s\n' '1) 追加去重' '2) 合并更新' '3) 覆盖全部' '0) 取消'
+  printf '  %s\n' '1) 追加去重' '2) 合并更新' '3) 覆盖全部'
+  zero_option 取消
   ask mode "请选择 [默认 1]: " || exit 130
   case $mode in
     1|"") mode=append ;;
@@ -896,7 +900,8 @@ profiles_menu() {
   fi
   file="$TOKEN_DIR/$user.profiles"
   menu_header "清晰度与订阅 / $user"
-  printf '  %s\n' '1) 1080p' '2) 720p' '3) 480p' '4) 720p+480p（混合）' '5) 恢复频道默认' '0) 返回'
+  printf '  %s\n' '1) 1080p' '2) 720p' '3) 480p' '4) 720p+480p（混合）' '5) 恢复频道默认'
+  zero_option 返回
   ask choice "请选择 [0-5]，1-3 可用逗号多选，回车查看订阅: " || return
   [[ $choice != 4 ]] || choice=2,3
   case "$choice" in
@@ -938,9 +943,7 @@ submenu_status() {
     echo "  1) 状态总览（观众 / 用户流量 / 缓存命中率）"
     echo "  2) 实时网卡带宽"
     echo "  3) 查看最近服务日志"
-    echo ""
-    echo "  0) 返回主菜单"
-    echo ""
+    zero_option 返回主菜单
     ask o "请选择 [0-3]: " || return
     case "$o" in
       1) show_status ;;
@@ -956,7 +959,8 @@ submenu_channel() {
   while true; do
     menu_header "频道管理"
     printf '  %s\n' '1) 查看频道' '2) 单频道添加（M3U8）' '3) 批量粘贴' '4) 本地文件' \
-      '5) 远程订阅（M3U / M3U8）' '6) 编辑或删除' '7) 测试上游' '8) 测试播放' '9) 导出上游 channels.m3u' '0) 返回主菜单'
+      '5) 远程订阅（M3U / M3U8）' '6) 编辑或删除' '7) 测试上游' '8) 测试播放' '9) 导出上游 channels.m3u'
+    zero_option 返回主菜单
     ask o "请选择 [0-9]: " || return
     case "$o" in
       1) show_channels ;;
@@ -979,9 +983,7 @@ submenu_token() {
     echo "  3) 删除用户（立刻吊销）"
     echo "  4) 轮换 Token"
     echo "  5) 生成 M3U 清单 & 在线订阅地址"
-    echo ""
-    echo "  0) 返回主菜单"
-    echo ""
+    zero_option 返回主菜单
     ask o "请选择 [0-5]: " || return
     case "$o" in
       1) list_tokens_menu ;;
@@ -1002,9 +1004,7 @@ submenu_service() {
     echo "  2) 重启服务"
     echo "  3) 改对外端口（带占用检查）"
     echo "  4) 改内存微缓存上限"
-    echo ""
-    echo "  0) 返回主菜单"
-    echo ""
+    zero_option 返回主菜单
     ask o "请选择 [0-4]: " || return
     case "$o" in
       1) reload_menu ;;
@@ -1026,7 +1026,8 @@ backup_menu() (
   [[ -d $TOKEN_DIR && ! -L $TOKEN_DIR && ! -L $CONFIG_DIR && -f $CHANNELS_CONF ]] ||
     { fail "请确认频道文件和用户目录"; exit 1; }
   menu_header "备份与恢复"
-  printf '  %s\n' '1) 备份频道和用户' '2) 恢复频道和用户' '0) 返回主菜单'
+  printf '  %s\n' '1) 备份频道和用户' '2) 恢复频道和用户'
+  zero_option 返回主菜单
   ask choice "请选择 [0-2]: " required || exit 130
   case $choice in
     1) ;;
@@ -1071,7 +1072,16 @@ backup_menu() (
 )
 
 shortcut=/usr/local/bin/hls-menu
+if [[ :$PATH: != *:/usr/local/bin:* && :$PATH: == *:/usr/bin:* ]]; then
+  shortcut=/usr/bin/hls-menu
+fi
 old_shortcut=/usr/local/bin/hls-prism-menu
+
+shortcut_ready() {
+  local resolved
+  resolved=$(command -v hls-menu) || return 1
+  [[ -x $resolved && $resolved -ef $1 ]] && command -v bash >/dev/null
+}
 
 install_shortcut() {
   local target=$1
@@ -1079,10 +1089,12 @@ install_shortcut() {
   if [[ -e $shortcut || -L $shortcut ]]; then
     [[ $shortcut -ef $target ]] || { fail "$shortcut 已被其他安装使用"; return 1; }
   else
-    mkdir -p /usr/local/bin || return 1
-    chmod 755 "$target" || return 1
+    mkdir -p "${shortcut%/*}" || return 1
     ln -s "$target" "$shortcut" || return 1
   fi
+  chmod 755 "$target" || return 1
+  hash -r
+  shortcut_ready "$target" || { warn "快捷命令不可用，请运行 bash $target"; return 1; }
   if [[ -L $old_shortcut && $old_shortcut -ef $target ]]; then
     rm -f "$old_shortcut"
   fi
@@ -1094,7 +1106,7 @@ uninstall_menu() {
   menu_header "卸载软件"
   echo "  1) 卸载服务，保留项目、配置和用户"
   echo "  2) 彻底卸载，删除整个项目目录及用户数据"
-  echo "  0) 返回"
+  zero_option 返回
   ask choice "请选择: " || return
   case $choice in
     1) maintenance_menu remove ;;
@@ -1220,7 +1232,7 @@ maintain_prism() (
       rm -f "$binary"
       if [[ $menu == "$base/menu.sh" ]]; then rm -f "$menu"; fi
     fi
-    for link in "$shortcut" "$old_shortcut"; do
+    for link in /usr/local/bin/hls-menu /usr/bin/hls-menu "$old_shortcut"; do
       if [[ -L $link && $(readlink "$link") == "$menu" ]]; then rm -f "$link"; fi
     done
     if [[ $action == purge ]]; then
@@ -1401,7 +1413,7 @@ status_panel() {
   fi
 
   clear 2>/dev/null || true
-  echo -e "${C_BOLD}━━━━ HLS-Prism v2.4.1 · hls-menu ━━━━${C_RESET}"
+  echo -e "${C_BOLD}━━━━ HLS-Prism v2.4.2 · hls-menu ━━━━${C_RESET}"
   echo -e " 运行状态：$st_txt    服务端口：$RELAY_PORT"
   echo " 安装方式：$mode"
   echo " 频道数量：$channels    用户数量：$users    在线人数：$viewers（近 5 分钟）"
@@ -1419,7 +1431,8 @@ main_menu() {
     hp=$(host_port_str)
     T=$(main_token)
     printf '  %s\n' '1) 状态监控' '2) 频道管理' '3) 用户管理' '4) 服务设置' \
-      '5) 清晰度与订阅' '6) 升级软件' '7) 卸载软件' '8) 备份与恢复' '0) 退出'
+      '5) 清晰度与订阅' '6) 升级软件' '7) 卸载软件' '8) 备份与恢复'
+    zero_option 退出
     echo "  ──────────────────────────────"
     if [[ -n $T ]]; then printf ' 主用户订阅地址：main\nhttp://%s/%s/playlist.m3u\n' "$hp" "$T"; else echo " 主用户订阅地址：main 未配置"; fi
     printf '按数字选择 · 每 2 秒刷新，请选择 [0-8]:'
@@ -1456,10 +1469,18 @@ case ${1:-} in
   --uninstall) uninstall_menu; exit ;;
   --install-command) install_shortcut "$command_target"; exit ;;
 esac
-if [[ $EUID == 0 && ( ! -e $shortcut || -L $old_shortcut ) ]]; then
+if [[ $EUID == 0 ]] && { ! shortcut_ready "$command_target" || [[ -L $old_shortcut ]]; }; then
   if [[ $SCRIPT_DIR == "$project/scripts" || ( $BACKEND == baremetal && $SCRIPT_DIR == "$INSTALL_DIR" ) ]]; then
     install_shortcut "$command_target" || true
   fi
 fi
-trap 'if [[ -x $shortcut ]]; then echo "再次进入管理菜单：hls-menu"; fi' EXIT
+menu_hint() {
+  [[ -f $command_target && -f $ENV_FILE ]] || return 0
+  if shortcut_ready "$command_target"; then
+    echo "再次进入管理菜单：hls-menu"
+  else
+    printf '再次进入管理菜单：bash %q\n' "$command_target"
+  fi
+}
+trap menu_hint EXIT
 main_menu

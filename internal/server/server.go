@@ -252,13 +252,35 @@ func (s *Server) serveM3U(w http.ResponseWriter, r *http.Request, tok, user stri
 	eps := s.store.UserEndpoints(user)
 	fmt.Fprintln(&b, config.PlaylistHeader(eps))
 	available := s.renditions(r.Context(), eps)
+	unlabelled := make(map[string]bool)
 	for _, ep := range eps {
-		if profiles, ok := available[ep.Channel.URL]; ok && ep.Profile != "auto" && !profiles[ep.Profile] {
-			continue
+		if ep.Profile == "auto" {
+			unlabelled[ep.Channel.ID] = true
 		}
+	}
+	for _, ep := range eps {
 		label := ep.Channel.Name
-		if len(ep.Channel.Profiles) > 1 || ep.Profile != "auto" {
+		profiles, probed := available[ep.Channel.URL]
+		switch {
+		case ep.Profile == "auto":
+			if len(ep.Channel.Profiles) > 1 {
+				label += " (auto)"
+			}
+		case !probed:
+			// A failed or timed-out fetch cannot establish any resolution.
+			continue
+		case len(profiles) == 0:
+			// Direct media playlists and masters without RESOLUTION have
+			// only one meaningful output. Never invent a height for them.
+			if unlabelled[ep.Channel.ID] {
+				continue
+			}
+			unlabelled[ep.Channel.ID] = true
+			label += " (清晰度未知)"
+		case profiles[ep.Profile]:
 			label = fmt.Sprintf("%s (%s)", ep.Channel.Name, ep.Profile)
+		default:
+			continue
 		}
 		fmt.Fprintln(&b, ep.Channel.Info(label))
 		fmt.Fprintf(&b, "%s://%s/%s/%s/index.m3u8\n", scheme, host, tok, ep.OutID)
@@ -274,9 +296,9 @@ func (s *Server) serveM3U(w http.ResponseWriter, r *http.Request, tok, user stri
 }
 
 // Probe only manifests, never media segments, while building subscriptions.
-// Unknown sources retain their configured entries during temporary outages.
+// An empty map denotes a successful fetch with no advertised resolution.
 func (s *Server) renditions(ctx context.Context, eps []*config.StreamEndpoint) map[string]map[string]bool {
-	ctx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	type result struct {
 		raw       string
@@ -312,7 +334,7 @@ func (s *Server) renditions(ctx context.Context, eps []*config.StreamEndpoint) m
 		case <-ctx.Done():
 			return out
 		case res := <-results:
-			if len(res.available) > 0 {
+			if res.available != nil {
 				out[res.raw] = res.available
 			}
 		}

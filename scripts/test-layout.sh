@@ -11,10 +11,10 @@ export PATH="$work/bin:$PATH"
 cp go.mod "$project/"
 cp config/channels.example.conf "$project/config/"
 # Keep every service path inside this fixture, including command shortcuts.
-sed -e "s|/root/hls-prism|$project|g" -e "s|/opt/hls-prism|$work/legacy|g" -e "s|/usr/local/bin|$work/bin|g" -e "s|/etc/systemd/system|$work/units|g" \
+sed -e "s|/root/hls-prism|$project|g" -e "s|/opt/hls-prism|$work/legacy|g" -e "s|/usr/local/bin|$work/bin|g" -e "s|/usr/bin|$work/sysbin|g" -e "s|/etc/systemd/system|$work/units|g" \
     -e "s|/run/systemd/system|$work/units|g" -e "s|/etc/init.d|$work/init|g" \
     -e 's/$(id -u)/0/g' scripts/install.sh > "$project/scripts/install.sh"
-sed -e "s|/root/hls-prism|$project|g" -e "s|/opt/hls-prism|$work/legacy|g" -e "s|/usr/local/bin|$work/bin|g" -e "s|/etc/systemd/system|$work/units|g" \
+sed -e "s|/root/hls-prism|$project|g" -e "s|/opt/hls-prism|$work/legacy|g" -e "s|/usr/local/bin|$work/bin|g" -e "s|/usr/bin|$work/sysbin|g" -e "s|/etc/systemd/system|$work/units|g" \
     -e "s|/run/systemd/system|$work/units|g" -e "s|/etc/init.d|$work/init|g" \
     -e 's/\$EUID == 0/1 == 1/g' -e "s|https://github.com/jason-vr3/hls-prism.git|$work/upstream|g" \
     scripts/menu.sh > "$project/scripts/menu.sh"
@@ -42,7 +42,7 @@ cat > "$project/hls-prism" <<'EOF'
 #!/bin/sh
 case $1 in
   import|export) exec "$FIXTURE/importer" "$@" ;;
-  version) echo "hls-prism v2.4.1" ;;
+  version) echo "hls-prism v2.4.2" ;;
   stats)
     if [ -n "$LEGACY_STATS" ]; then
       [ "$2" != --menu ] || exit 2
@@ -61,7 +61,7 @@ EOF
 chmod +x "$work/bin/"* "$project/hls-prism" "$project/scripts/menu.sh"
 cp "$project/scripts/menu.sh" "$work/release/"
 cp "$project/hls-prism" "$work/release/hls-prism-linux-amd64"
-echo v2.4.1 > "$work/release/version.txt"
+echo v2.4.2 > "$work/release/version.txt"
 (cd "$work/release" && sha256sum menu.sh hls-prism-* version.txt > checksums.txt)
 git init -q -b main "$project"
 git -C "$project" add scripts go.mod
@@ -70,7 +70,7 @@ git clone -q "$project" "$work/upstream"
 echo updated > "$work/upstream/updated"
 git -C "$work/upstream" add updated
 git -C "$work/upstream" -c user.name=test -c user.email=test@example.org commit -qm release
-git -C "$work/upstream" tag v2.4.1
+git -C "$work/upstream" tag v2.4.2
 for invalid in 'hls-menu # menu' 0 65536 19090; do
   if RELAY_PORT="$invalid" sh "$project/scripts/install.sh" </dev/null; then exit 1; fi
   test ! -e "$project/prism.env"
@@ -224,6 +224,18 @@ mkdir -p "$project/config/tokens"
 printf '0' | bash "$project/scripts/menu.sh" > "$work/log"
 grep -Fq "$project/config" "$work/log"
 for item in {1..8}; do grep -q "^  $item)" "$work/log"; done
+grep -Fxq $'  \033[33m0) 退出\033[0m' "$work/log"
+# Simulate a router login PATH excluding /usr/local/bin. Repair an existing
+# link and invoke the new command from outside the Compose project.
+(
+  cd "$work"
+  export PATH="$work/sysbin:/usr/bin:/bin"
+  bash "$project/scripts/menu.sh" --install-command
+  [[ $(command -v hls-menu) == "$work/sysbin/hls-menu" ]]
+  printf '20\n0' | hls-menu > "$work/router.log"
+  grep -Fxq $'  \033[33m0) 返回主菜单\033[0m' "$work/router.log"
+  grep -q '再次进入管理菜单：hls-menu' "$work/router.log"
+)
 export OLD_ID=sha256:$(printf 'a%.0s' {1..64})
 export SHARED_ID=sha256:$(printf 'b%.0s' {1..64})
 cat > "$work/bin/docker" <<'EOF'
@@ -261,6 +273,8 @@ printf '2\nDELETE ALL\n' | PRISM_BACKEND=docker bash "$project/scripts/menu.sh" 
 grep -Fq "已不存在 $project" "$work/log"
 grep -q '容器：未发现匹配项' "$work/log"
 grep -q '镜像：hls-prism:rollback' "$work/log"
+test ! -L "$work/sysbin/hls-menu"
+test ! -L "$work/bin/hls-menu"
 test ! -L "$work/bin/hls-prism-menu"
 test -e "$work/down"
 test ! -e "$project"

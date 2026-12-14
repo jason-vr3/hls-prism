@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jason-vr3/hls-prism/internal/cache"
 	"github.com/jason-vr3/hls-prism/internal/config"
@@ -81,5 +82,55 @@ func TestLinksMatchSubscription(t *testing.T) {
 	printLinks(&display, "unknown123", host, "65444")
 	if !strings.Contains(display.String(), "无法读取实际订阅") || strings.Contains(display.String(), "index.m3u8") {
 		t.Fatal(display.String())
+	}
+}
+
+func TestNewMixedUser(t *testing.T) {
+	src := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/denied":
+			w.WriteHeader(http.StatusForbidden)
+		case "/direct":
+			fmt.Fprint(w, "#EXTM3U\n#EXT-X-TARGETDURATION:3\n#EXTINF:3,\nx.ts\n")
+		case "/unknown":
+			fmt.Fprint(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=900000\nvariant.m3u8\n")
+		case "/slow":
+			time.Sleep(2800 * time.Millisecond)
+			fmt.Fprint(w, "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2200000,RESOLUTION=1280x720\nhd.m3u8\n")
+		}
+	}))
+	defer src.Close()
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var lines strings.Builder
+	for _, name := range []string{"denied", "direct", "unknown", "slow"} {
+		fmt.Fprintf(&lines, "%s|%s|%s/%s\n", name, name, src.URL, name)
+	}
+	write("channels.conf", lines.String())
+	store, err := config.NewStore(filepath.Join(dir, "channels.conf"), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := httptest.NewServer(server.New(server.Options{}, store, cache.New(1<<20), stats.New()).PublicHandler())
+	defer relay.Close()
+	t.Setenv("LISTEN_ADDR", relay.Listener.Addr().String())
+	write("new.txt", "mixed1234")
+	write("new.profiles", "720p,480p")
+	if err := store.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	body, err := subscription("mixed1234", "tv.example.org:65444", "65444")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(body, "#EXTINF:") != 3 || !strings.Contains(body, "slow (720p)") ||
+		strings.Contains(body, "480p") || strings.Contains(body, "-sd/") || strings.Contains(body, "denied") ||
+		strings.Count(body, "清晰度未知") != 2 {
+		t.Fatal(body)
 	}
 }

@@ -59,7 +59,7 @@ prism_docker
 
 ## 日常管理
 
-在宿主机运行 `hls-menu`。若命令不在 PATH 中，执行 `bash /root/hls-prism/scripts/menu.sh`。
+在宿主机运行 `hls-menu`。如果 OpenWrt 找不到命令，先执行 `bash /root/hls-prism/scripts/menu.sh`，升级后执行 `bash /root/hls-prism/scripts/menu.sh --install-command` 注册快捷命令。
 
 | 操作 | 菜单 |
 | --- | --- |

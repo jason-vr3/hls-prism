@@ -7,6 +7,11 @@ set -eu
 REPO="${PRISM_REPO:-jason-vr3/hls-prism}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 INSTALL_DIR=/root/hls-prism
+shortcut=/usr/local/bin/hls-menu
+case ":$PATH:" in
+  *:/usr/local/bin:*) ;;
+  *:/usr/bin:*) shortcut=/usr/bin/hls-menu ;;
+esac
 if [ "$(cd "$SCRIPT_DIR/.." && pwd -P)" != "$INSTALL_DIR" ]; then
   echo "请在 /root/hls-prism 项目目录执行 sh scripts/install.sh"
   exit 1
@@ -39,7 +44,7 @@ fi
 echo "== 1/4 准备 hls-prism 二进制 ($ARCH, $INIT_SYS) =="
 if [ -e /etc/systemd/system/hls-prism.service ] || [ -e /etc/init.d/hls-prism ] ||
    [ -e /usr/local/bin/hls-prism ] || [ -L /usr/local/bin/hls-prism ] ||
-   [ -e /usr/local/bin/hls-menu ] || [ -L /usr/local/bin/hls-menu ]; then
+   [ -e "$shortcut" ] || [ -L "$shortcut" ]; then
   echo "检测到已有安装，请使用 hls-menu 第 6 项升级。"
   exit 1
 fi
@@ -108,7 +113,7 @@ if [ ! -f "$INSTALL_DIR/config/channels.conf" ]; then
   cp "$INSTALL_DIR/config/channels.example.conf" "$INSTALL_DIR/config/channels.conf"
 fi
 chmod 755 "$INSTALL_DIR/scripts/menu.sh"
-ln -s "$INSTALL_DIR/scripts/menu.sh" /usr/local/bin/hls-menu
+ln -s "$INSTALL_DIR/scripts/menu.sh" "$shortcut"
 ln -s "$BIN_PATH" /usr/local/bin/hls-prism
 
 echo "== 3/4 端口与公网地址配置 =="

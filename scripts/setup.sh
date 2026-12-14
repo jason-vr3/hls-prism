@@ -13,7 +13,7 @@ setup() {
   mode=${1:-}
   if [ -z "$mode" ]; then
     unused "$dir"
-    printf 'HLS-Prism  ·  %s\n  1) 裸机（systemd / procd）\n  2) Docker Compose\n  0) 退出\n请选择 [1]: ' "$dir"
+    printf 'HLS-Prism  ·  %s\n  1) 裸机（systemd / procd）\n  2) Docker Compose\n\n  \033[33m0) 退出\033[0m\n请选择 [1]: ' "$dir"
     IFS= read -r choice
     case "$choice" in 1|'') mode=native ;; 2) mode=docker ;; 0) exit 0 ;; *) stop "无效选项" ;; esac
   else

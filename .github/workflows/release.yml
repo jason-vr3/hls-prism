@@ -23,6 +23,13 @@ jobs:
       - run: bash scripts/verify.sh
       - run: bash scripts/test-layout.sh
       - run: bash scripts/test-setup.sh
+      - name: Check subscriptions in an isolated Linux container
+        run: |
+          work=$(mktemp -d)
+          CGO_ENABLED=0 go test -c -o "$work/subscriptions" ./cmd/hls-prism
+          printf 'FROM scratch\nCOPY subscriptions /subscriptions\nENTRYPOINT ["/subscriptions"]\n' > "$work/Dockerfile"
+          docker build -t prism-subscription-test "$work"
+          docker run --rm --network none --tmpfs /tmp prism-subscription-test -test.v -test.run 'TestLinksMatchSubscription|TestNewMixedUser'
 
   docker:
     if: startsWith(github.ref, 'refs/tags/v')

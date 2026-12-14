@@ -618,7 +618,12 @@ func (s *Server) fetch(raw string, manifest bool) (*cache.Item, bool, error) {
 				var finish context.CancelFunc
 				first := timeout * 2 / 3
 				if _, ok := s.cache.GetStale(key); ok {
-					first = time.Second
+					first = 2 * time.Second
+					s.live.Lock()
+					if t := s.live.streams[raw]; t != nil && t.failed {
+						first = timeout * 2 / 3
+					}
+					s.live.Unlock()
 				}
 				attemptCtx, finish = context.WithTimeout(ctx, first)
 				defer finish()

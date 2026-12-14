@@ -178,6 +178,7 @@ func TestLiveRelay(t *testing.T) {
 				}()
 			}
 			wg.Wait()
+			t.Logf("QUALITY %+v", s.quality())
 			before := tr.Snapshot().TotalBytesIn
 			time.Sleep(3 * time.Second)
 			after := tr.Snapshot().TotalBytesIn

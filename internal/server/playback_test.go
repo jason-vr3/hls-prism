@@ -53,6 +53,25 @@ func TestModeWindows(t *testing.T) {
 	}
 }
 
+func TestEncryptedWindow(t *testing.T) {
+	base, _ := url.Parse("https://example.org/live.m3u8")
+	body := strings.Replace(manifestAt(1, 5), "#EXTINF", "#EXT-X-MAP:URI=\"init.mp4\"\n#EXT-X-KEY:METHOD=AES-128,URI=\"a.key\"\n#EXTINF", 1)
+	body = strings.Replace(body, "4.ts\n", "4.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"b.key\"\n", 1)
+	w, ok := parseWindow(body, base)
+	if !ok {
+		t.Fatal("encrypted media rejected")
+	}
+	s := New(Options{}, nil, cache.New(4<<20), stats.New())
+	defer s.Close()
+	s.live.streams["test"] = &liveStream{pending: w.parts[3:]}
+	for i, name := range []string{"4.ts", "5.ts", "init.mp4", "a.key", "b.key"} {
+		s.cache.Set("https://example.org/"+name, &cache.Item{Body: []byte("data"), ExpiresAt: time.Now().Add(time.Minute)})
+		if got := s.quality().Streams[0].Cached; got != float64(max(0, i-2)) {
+			t.Fatal(name, got)
+		}
+	}
+}
+
 func TestPlaybackOutage(t *testing.T) {
 	var offline atomic.Bool
 	var seq atomic.Int32

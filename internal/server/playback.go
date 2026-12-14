@@ -30,9 +30,9 @@ type upstreamStatus int
 func (e upstreamStatus) Error() string { return fmt.Sprintf("HTTP %d", int(e)) }
 
 type part struct {
-	raw    string
-	length time.Duration
-	end    int
+	raw, key, init string
+	length         time.Duration
+	end            int
 }
 type window struct {
 	first  int64
@@ -52,6 +52,7 @@ func parseWindow(body string, base *url.URL) (window, bool) {
 			return w, false
 		}
 	}
+	var key, init string
 	var d time.Duration
 	pos := 0
 	size := 0
@@ -74,6 +75,33 @@ func parseWindow(body string, base *url.URL) (window, bool) {
 				return w, false
 			}
 			w.target = time.Duration(n) * time.Second
+		case "#EXT-X-KEY", "#EXT-X-MAP":
+			if tag == "#EXT-X-KEY" && val == "METHOD=NONE" {
+				key = ""
+				continue
+			}
+			if strings.Contains(val, "BYTERANGE=") || strings.Contains(val, "KEYFORMAT=") && !strings.Contains(val, "KEYFORMAT=\"identity\"") {
+				return w, false
+			}
+			_, tail, found := strings.Cut(val, "URI=\"")
+			ref, _, closed := strings.Cut(tail, "\"")
+			if !found || !closed || ref == "" {
+				return w, false
+			}
+			u, err := base.Parse(ref)
+			if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+				return w, false
+			}
+			if tag == "#EXT-X-KEY" {
+				key = u.String()
+				size += len(key)
+			} else {
+				init = u.String()
+				size += len(init)
+			}
+			if size > 256<<10 {
+				return w, false
+			}
 		case "#EXTINF":
 			v, _, _ := strings.Cut(val, ",")
 			n, err := strconv.ParseFloat(v, 64)
@@ -94,7 +122,7 @@ func parseWindow(body string, base *url.URL) (window, bool) {
 			if size > 256<<10 {
 				return w, false
 			}
-			w.parts = append(w.parts, part{raw, d, min(pos, len(body))})
+			w.parts = append(w.parts, part{raw, key, init, d, min(pos, len(body))})
 			d = 0
 		}
 	}
@@ -209,12 +237,20 @@ func (s *Server) track(raw, id string, item *cache.Item, body string, base *url.
 	// Avoid repeatedly downloading evicted or unavailable segments on small routers.
 	scheduled := make(map[string]time.Time)
 	for i := n - 1; i < len(w.parts); i++ {
-		key := w.parts[i].raw
-		last := t.scheduled[key]
-		if now.Sub(last) >= 12*time.Second && !s.cache.Fresh(key) && s.warm(key, false) {
-			last = now
+		p := w.parts[i]
+		for _, key := range []string{p.key, p.init, p.raw} {
+			if key == "" {
+				continue
+			}
+			if _, ok := scheduled[key]; ok {
+				continue
+			}
+			last := t.scheduled[key]
+			if now.Sub(last) >= 12*time.Second && !s.cache.Fresh(key) && s.warm(key, false) {
+				last = now
+			}
+			scheduled[key] = last
 		}
-		scheduled[key] = last
 	}
 	t.scheduled = scheduled
 	if n < len(w.parts) {
@@ -301,7 +337,7 @@ func (s *Server) quality() QualitySnapshot {
 		contiguous := true
 		for _, p := range t.pending {
 			v.Delay += p.length.Seconds()
-			contiguous = contiguous && s.cache.Fresh(p.raw)
+			contiguous = contiguous && s.cache.Fresh(p.raw) && (p.key == "" || s.cache.Fresh(p.key)) && (p.init == "" || s.cache.Fresh(p.init))
 			if contiguous {
 				v.Cached += p.length.Seconds()
 			}
